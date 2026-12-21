@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Montserrat } from "next/font/google";
+import { headers } from "next/headers";
 import { cn } from "@/libs/utils";
 import "./globals.css";
 import "sonner/dist/styles.css";
@@ -21,6 +22,8 @@ export default async function RootLayout({
 }: Readonly<{
     children: React.ReactNode;
 }>) {
+    const nonce = (await headers()).get("x-nonce") ?? undefined;
+
     return (
         <html lang="en" className="h-svh" suppressHydrationWarning>
             <body
@@ -34,6 +37,7 @@ export default async function RootLayout({
                     defaultTheme="system"
                     enableSystem
                     disableTransitionOnChange
+                    nonce={nonce}
                 >
                     {children}
                     <Toaster />
