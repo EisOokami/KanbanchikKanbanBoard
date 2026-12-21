@@ -1,14 +1,9 @@
-"use client";
-
 import { Button } from "@/components/ui/shadcn/button";
-import { ArrowRightIcon } from "@phosphor-icons/react";
-import { useTheme } from "next-themes";
+import { ArrowRightIcon } from "@phosphor-icons/react/dist/ssr";
 import Image from "next/image";
 import Link from "next/link";
 
 export default function Hero() {
-    const { theme } = useTheme();
-
     return (
         <section className="relative isolate overflow-hidden">
             <div className="bg-grid mask-fade-radial pointer-events-none absolute inset-x-0 top-0 -z-10 h-[34rem]" />
@@ -43,20 +38,22 @@ export default function Hero() {
                 <div className="mx-auto w-full max-w-[86rem] px-4 sm:px-6 lg:px-8">
                     <div className="relative rounded-xl border bg-secondary/50 p-1.5 shadow-2xl shadow-black/[0.06] before:absolute before:inset-x-16 before:-top-px before:h-px before:bg-gradient-to-r before:from-transparent before:via-bright-blue/60 before:to-transparent dark:shadow-black/60 md:p-2">
                         <div className="flex overflow-hidden rounded-lg border bg-background-secondary">
-                            {theme && (
-                                <Image
-                                    src={
-                                        theme === "dark"
-                                            ? "/preview-kanban-dark.png"
-                                            : "/preview-kanban-light.png"
-                                    }
-                                    loading="eager"
-                                    alt="map"
-                                    width={1300}
-                                    height={200}
-                                    className="pointer-events-none z-10 size-full select-none object-cover object-top"
-                                />
-                            )}
+                            <Image
+                                src="/preview-kanban-light.png"
+                                loading="eager"
+                                alt="Kanbanchik board preview"
+                                width={1300}
+                                height={200}
+                                className="pointer-events-none z-10 size-full select-none object-cover object-top dark:hidden"
+                            />
+                            <Image
+                                src="/preview-kanban-dark.png"
+                                loading="eager"
+                                alt="Kanbanchik board preview"
+                                width={1300}
+                                height={200}
+                                className="pointer-events-none z-10 hidden size-full select-none object-cover object-top dark:block"
+                            />
                         </div>
                     </div>
                 </div>
