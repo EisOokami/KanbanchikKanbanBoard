@@ -1,33 +1,47 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import { Montserrat } from "next/font/google";
+import { headers } from "next/headers";
+import { cn } from "@/libs/utils";
 import "./globals.css";
+import "sonner/dist/styles.css";
+import { ThemeProvider } from "@/components/ui/themeProvider/ThemeProvider";
+import { Toaster } from "@/components/ui/shadcn/sonner";
 
-const geistSans = Geist({
-    variable: "--font-geist-sans",
-    subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-    variable: "--font-geist-mono",
+const montserrat = Montserrat({
+    variable: "--font-montserrat",
     subsets: ["latin"],
 });
 
 export const metadata: Metadata = {
-    title: "Kabanchik",
+    title: "Kanbanchik",
     description: "",
 };
 
-export default function RootLayout({
+export default async function RootLayout({
     children,
 }: Readonly<{
     children: React.ReactNode;
 }>) {
+    const nonce = (await headers()).get("x-nonce") ?? undefined;
+
     return (
-        <html lang="en">
+        <html lang="en" className="h-svh" suppressHydrationWarning>
             <body
-                className={`${geistSans.variable} ${geistMono.variable} antialiased`}
+                className={cn(
+                    "font-montserrat",
+                    `${montserrat.variable} overflow-hidden antialiased`,
+                )}
             >
-                {children}
+                <ThemeProvider
+                    attribute="class"
+                    defaultTheme="system"
+                    enableSystem
+                    disableTransitionOnChange
+                    nonce={nonce}
+                >
+                    {children}
+                    <Toaster />
+                </ThemeProvider>
             </body>
         </html>
     );
