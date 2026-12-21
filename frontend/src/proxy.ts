@@ -42,6 +42,8 @@ const cspSources = (...values: (string | undefined)[]) => {
 const imgSrcUrl = cspSources(
     process.env.INTERNAL_IMG_SRC_URL,
     "https://*.googleusercontent.com",
+    "https://github.com",
+    "https://avatars.githubusercontent.com",
 );
 const connectSrcUrl = cspSources(
     process.env.INTERNAL_CONNECT_SRC_URL,
