@@ -172,96 +172,99 @@ export default function ProfileSection({
                         </button>
                     </div>
                     <div>
-                        <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            className="mr-2 h-7 bg-control text-xs hover:bg-control-active"
-                            onClick={() => fileInputRef.current?.click()}
-                            disabled={isPending}
-                        >
-                            Upload photo
-                        </Button>
-                        {avatarPreview !== userData.avatar_url && isChanged && (
+                        <div className="flex flex-wrap items-center gap-2">
                             <Button
                                 type="button"
-                                variant="ghost"
+                                variant="outline"
                                 size="sm"
-                                className="mr-2 h-7 text-xs text-muted-foreground hover:bg-control-active"
-                                onClick={handleRemoveAvatar}
+                                className="h-7 bg-control text-xs hover:bg-control-active"
+                                onClick={() => fileInputRef.current?.click()}
                                 disabled={isPending}
                             >
-                                Remove
+                                Upload photo
                             </Button>
-                        )}
-                        {userData.avatar_url &&
-                            avatarPreview &&
-                            (avatarPreview === userData.avatar_url ||
-                                !isChanged) && (
-                                <AlertDialog>
-                                    <AlertDialogTrigger
-                                        asChild
+                            {avatarPreview !== userData.avatar_url &&
+                                isChanged && (
+                                    <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="sm"
+                                        className="h-7 text-xs text-muted-foreground hover:bg-control-active"
+                                        onClick={handleRemoveAvatar}
                                         disabled={isPending}
                                     >
-                                        <Button
-                                            type="button"
-                                            variant="destructive"
-                                            size="sm"
-                                            className="h-7 text-xs"
+                                        Remove
+                                    </Button>
+                                )}
+                            {userData.avatar_url &&
+                                avatarPreview &&
+                                (avatarPreview === userData.avatar_url ||
+                                    !isChanged) && (
+                                    <AlertDialog>
+                                        <AlertDialogTrigger
+                                            asChild
                                             disabled={isPending}
                                         >
-                                            Delete
-                                        </Button>
-                                    </AlertDialogTrigger>
-                                    <AlertDialogContent className="border-border">
-                                        <AlertDialogHeader>
-                                            <AlertDialogTitle className="flex items-center gap-2">
-                                                <WarningIcon
-                                                    weight="duotone"
-                                                    className="size-5 text-red-500"
-                                                />
-                                                Delete your avatar?
-                                            </AlertDialogTitle>
-                                            <AlertDialogDescription>
-                                                This will delete your current
-                                                profile photo. You can upload a
-                                                new one at any time.
-                                            </AlertDialogDescription>
-                                        </AlertDialogHeader>
-                                        <AlertDialogFooter>
-                                            <AlertDialogCancel
+                                            <Button
                                                 type="button"
-                                                className="text-sm"
+                                                variant="destructive"
+                                                size="sm"
+                                                className="h-7 text-xs"
                                                 disabled={isPending}
                                             >
-                                                Cancel
-                                            </AlertDialogCancel>
-                                            <AlertDialogAction
-                                                type="button"
-                                                onClick={handleDeleteAvatar}
-                                                className="bg-red-600 text-sm font-semibold text-white hover:bg-red-700 dark:bg-red-600 dark:hover:bg-red-500"
-                                                disabled={isPending}
-                                            >
-                                                Delete avatar
-                                            </AlertDialogAction>
-                                        </AlertDialogFooter>
-                                    </AlertDialogContent>
-                                </AlertDialog>
-                            )}
-                        {(!avatarPreview ||
-                            avatarPreview === userData.avatar_url) && (
-                            <>
+                                                Delete
+                                            </Button>
+                                        </AlertDialogTrigger>
+                                        <AlertDialogContent className="border-border">
+                                            <AlertDialogHeader>
+                                                <AlertDialogTitle className="flex items-center gap-2">
+                                                    <WarningIcon
+                                                        weight="duotone"
+                                                        className="size-5 text-red-500"
+                                                    />
+                                                    Delete your avatar?
+                                                </AlertDialogTitle>
+                                                <AlertDialogDescription>
+                                                    This will delete your
+                                                    current profile photo. You
+                                                    can upload a new one at any
+                                                    time.
+                                                </AlertDialogDescription>
+                                            </AlertDialogHeader>
+                                            <AlertDialogFooter>
+                                                <AlertDialogCancel
+                                                    type="button"
+                                                    className="text-sm"
+                                                    disabled={isPending}
+                                                >
+                                                    Cancel
+                                                </AlertDialogCancel>
+                                                <AlertDialogAction
+                                                    type="button"
+                                                    onClick={handleDeleteAvatar}
+                                                    className="bg-red-600 text-sm font-semibold text-white hover:bg-red-700 dark:bg-red-600 dark:hover:bg-red-500"
+                                                    disabled={isPending}
+                                                >
+                                                    Delete avatar
+                                                </AlertDialogAction>
+                                            </AlertDialogFooter>
+                                        </AlertDialogContent>
+                                    </AlertDialog>
+                                )}
+                            {!avatarPreview && (
                                 <AvatarColorPicker
                                     value={avatarColor}
                                     onChange={handleChangeAvatarColor}
                                     isPending={isPending}
                                 />
-                                <input
-                                    name="color"
-                                    type="hidden"
-                                    value={avatarColor}
-                                />
-                            </>
+                            )}
+                        </div>
+                        {!avatarPreview && (
+                            <input
+                                name="color"
+                                type="hidden"
+                                value={avatarColor}
+                            />
                         )}
                         <p className="mt-1.5 text-xs text-gray-400">
                             JPG, PNG or WebP. Max 2 MB.

@@ -27,7 +27,7 @@ export default function AvatarColorPicker({
 
     return (
         <Popover onOpenChange={setOpen} open={open} modal={true}>
-            <PopoverTrigger disabled={isPending}>
+            <PopoverTrigger asChild disabled={isPending}>
                 <Button
                     type="button"
                     size="sm"
@@ -37,7 +37,7 @@ export default function AvatarColorPicker({
                     )}
                     disabled={isPending}
                 >
-                    Pick a avatar color
+                    Pick an avatar color
                 </Button>
             </PopoverTrigger>
             <PopoverContent className="w-fit border-border p-0">
