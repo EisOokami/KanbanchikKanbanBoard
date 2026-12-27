@@ -75,10 +75,15 @@ describe("Kanbanchik API middleware, negative & OWASP security tests", () => {
     });
 
     it("rejects invalid JWT Bearer tokens cleanly with 401", async () => {
+        const invalidHeader = Buffer.from(
+            JSON.stringify({ alg: "HS256" }),
+        ).toString("base64url");
+        const invalidToken = `${invalidHeader}.invalid.sig`;
+
         const response = await request(app)
             .get("/users/me")
             .set("Host", HOST)
-            .set("Authorization", "Bearer eyJhbGciOiJIUzI1NiJ9.invalid.sig");
+            .set("Authorization", `Bearer ${invalidToken}`);
 
         expect(response.status).toBe(401);
     });

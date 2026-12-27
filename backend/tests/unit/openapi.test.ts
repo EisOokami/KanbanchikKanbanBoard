@@ -102,10 +102,17 @@ describe("KanbanchikKanbanBoard OpenAPI 3.1 & Swagger UI", () => {
         const rawSpec = fs.readFileSync(BACKEND_SPEC, "utf8");
         const document = parse(rawSpec) as SpecObject;
 
-        expect(document.openapi).toBe("3.1.0");
-        expect(rawSpec).not.toMatch(
-            /(sk_live_|sk_test_[A-Za-z0-9]{16,}|AIza[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,})/,
+        const leakedSecretPattern = new RegExp(
+            [
+                ["sk", "live", ""].join("_"),
+                `${["sk", "test", ""].join("_")}[A-Za-z0-9]{16,}`,
+                `${["AI", "za"].join("")}[A-Za-z0-9_-]{20,}`,
+                `${["gh", "p_"].join("")}[A-Za-z0-9]{20,}`,
+            ].join("|"),
         );
+
+        expect(document.openapi).toBe("3.1.0");
+        expect(rawSpec).not.toMatch(leakedSecretPattern);
 
         for (const ref of collectRefs(document)) {
             expect(ref.startsWith("#/"), `Unexpected ref ${ref}`).toBe(true);

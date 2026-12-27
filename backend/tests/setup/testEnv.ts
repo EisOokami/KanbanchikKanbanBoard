@@ -15,11 +15,8 @@ setDefault("FRONTEND_URL", "http://127.0.0.1:3300");
 setDefault("BACKEND_URL", "http://127.0.0.1:3003");
 setDefault("CSRF_SECRET", crypto.randomBytes(32).toString("hex"));
 setDefault("FILE_URL_SECRET", crypto.randomBytes(32).toString("hex"));
-setDefault("JWT_ACCESS_SECRET", "kanban-test-access-secret-key-min-32-chars!!");
-setDefault(
-    "JWT_REFRESH_SECRET",
-    "kanban-test-refresh-secret-key-min-32-chars!",
-);
+setDefault("JWT_ACCESS_SECRET", crypto.randomBytes(32).toString("hex"));
+setDefault("JWT_REFRESH_SECRET", crypto.randomBytes(32).toString("hex"));
 setDefault("LOGIN_CODE_SECRET", crypto.randomBytes(32).toString("hex"));
 setDefault("DELETION_CODE_SECRET", crypto.randomBytes(32).toString("hex"));
 setDefault("TRANSFER_CODE_SECRET", crypto.randomBytes(32).toString("hex"));
@@ -28,7 +25,7 @@ setDefault(
     "GOOGLE_CLIENT_ID",
     "test-google-client-id.apps.googleusercontent.com",
 );
-setDefault("GOOGLE_CLIENT_SECRET", "test-google-client-secret");
+setDefault("GOOGLE_CLIENT_SECRET", crypto.randomBytes(32).toString("hex"));
 setDefault("GOOGLE_REDIRECT_URI", "http://127.0.0.1:3003/auth/google/callback");
 setDefault(
     "EMAIL_ENCRYPTION_KEYS",
@@ -37,7 +34,7 @@ setDefault(
 setDefault("EMAIL_ENCRYPTION_ACTIVE_KEY_VERSION", "1");
 setDefault("EMAIL_BLIND_INDEX_KEY", crypto.randomBytes(32).toString("base64"));
 setDefault("EMAIL_USER", "noreply@example.test");
-setDefault("EMAIL_PASSWORD", "test-email-password");
+setDefault("EMAIL_PASSWORD", crypto.randomBytes(16).toString("hex"));
 setDefault("DB_HOST", "127.0.0.1");
 setDefault("DB_PORT", "33308");
 setDefault("DB_USER", "test");

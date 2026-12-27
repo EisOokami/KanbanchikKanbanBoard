@@ -1,0 +1,11 @@
+title = "Kanbanchik Gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Historical commits containing synthetic test fixtures later replaced with dynamic generators"
+commits = [
+    "3032e9d2cdc4d8fd2555598b1be0bd5fa368f2ee",
+    "ae948ab1ff1b86d8ebb69b3a4bb3137258a134d3",
+]

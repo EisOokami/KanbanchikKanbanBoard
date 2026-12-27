@@ -58,10 +58,12 @@ jobs:
       API_URL: http://127.0.0.1:3003
       NEXT_PUBLIC_API_URL: http://127.0.0.1:3003
       NEXT_PUBLIC_INTERNAL_API_URL: http://127.0.0.1:3003
-      NEXT_PUBLIC_DB_URL: http://127.0.0.1:3003
-      DB_URL: http://127.0.0.1:3003
-      BACKEND_URL: http://127.0.0.1:3003
-      HOST: localhost
+      NEXT_PUBLIC_SITE_URL: http://127.0.0.1:3300
+      INTERNAL_IMG_SRC_URL: http://127.0.0.1:3003
+      INTERNAL_CONNECT_SRC_URL: http://127.0.0.1:3003
+      API_PROTOCOL: http
+      API_HOSTNAME: 127.0.0.1
+      API_PORT: "3003"
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -157,13 +159,15 @@ jobs:
           API_URL: http://127.0.0.1:3003
           NEXT_PUBLIC_API_URL: http://127.0.0.1:3003
           NEXT_PUBLIC_INTERNAL_API_URL: http://127.0.0.1:3003
-          NEXT_PUBLIC_DB_URL: http://127.0.0.1:3003
-          DB_URL: http://127.0.0.1:3003
-          BACKEND_URL: http://127.0.0.1:3003
-          HOST: localhost
+          NEXT_PUBLIC_SITE_URL: http://127.0.0.1:3300
+          INTERNAL_IMG_SRC_URL: http://127.0.0.1:3003
+          INTERNAL_CONNECT_SRC_URL: http://127.0.0.1:3003
+          API_PROTOCOL: http
+          API_HOSTNAME: 127.0.0.1
+          API_PORT: "3003"
         run: |
-          npm --prefix backend run build
-          pnpm --dir frontend run build
+          (cd backend && npm run build)
+          (cd frontend && pnpm run build)
       - name: Load schema and run Playwright E2E
         env:
           DB_HOST: 127.0.0.1
@@ -179,42 +183,80 @@ jobs:
           API_URL: http://127.0.0.1:3003
           NEXT_PUBLIC_API_URL: http://127.0.0.1:3003
           NEXT_PUBLIC_INTERNAL_API_URL: http://127.0.0.1:3003
-          HOST: localhost
           NEXT_PUBLIC_SITE_URL: http://127.0.0.1:3300
+          INTERNAL_IMG_SRC_URL: http://127.0.0.1:3003
+          INTERNAL_CONNECT_SRC_URL: http://127.0.0.1:3003
+          API_PROTOCOL: http
+          API_HOSTNAME: 127.0.0.1
+          API_PORT: "3003"
+          GOOGLE_CLIENT_ID: test-google-client-id.apps.googleusercontent.com
+          GOOGLE_REDIRECT_URI: http://127.0.0.1:3003/auth/google/callback
           EMAIL_USER: noreply@example.test
-          EMAIL_PASSWORD: test-email-password
           NODE_ENV: test
           LOG_LEVEL: error
           RETENTION_CLEANUP: "false"
         run: |
-          set -e
-          export CSRF_SECRET="$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')"
-          export FILE_URL_SECRET="$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')"
-          export JWT_ACCESS_SECRET="$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')"
-          export JWT_REFRESH_SECRET="$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')"
-          export LOGIN_CODE_SECRET="$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')"
-          export DELETION_CODE_SECRET="$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')"
-          export TRANSFER_CODE_SECRET="$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')"
-          export MFA_ENCRYPTION_KEY="$(node -e 'console.log(require("crypto").randomBytes(32).toString("base64"))')"
-          export EMAIL_ENCRYPTION_KEYS="1:$(node -e 'console.log(require("crypto").randomBytes(32).toString("base64"))')"
-          export EMAIL_ENCRYPTION_ACTIVE_KEY_VERSION=1
-          export EMAIL_BLIND_INDEX_KEY="$(node -e 'console.log(require("crypto").randomBytes(32).toString("base64"))')"
-          sed -e '/CREATE DATABASE IF NOT EXISTS `kanbanchik_board`/,/;/d' -e 's/USE `kanbanchik_board`;//' backend/database/database.sql | mysql -h 127.0.0.1 -P 3306 -u test -ptest kanban_test
-          cleanup() { kill ${BE_PID:-} ${FE_PID:-} 2>/dev/null || true; }
+          set -euo pipefail
+          CSRF_SECRET="$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')"
+          FILE_URL_SECRET="$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')"
+          JWT_ACCESS_SECRET="$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')"
+          JWT_REFRESH_SECRET="$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')"
+          LOGIN_CODE_SECRET="$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')"
+          DELETION_CODE_SECRET="$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')"
+          TRANSFER_CODE_SECRET="$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')"
+          MFA_ENCRYPTION_KEY="$(node -e 'console.log(require("crypto").randomBytes(32).toString("base64"))')"
+          EMAIL_ENCRYPTION_KEY="$(node -e 'console.log(require("crypto").randomBytes(32).toString("base64"))')"
+          EMAIL_ENCRYPTION_KEYS="1:${EMAIL_ENCRYPTION_KEY}"
+          EMAIL_ENCRYPTION_ACTIVE_KEY_VERSION="1"
+          EMAIL_BLIND_INDEX_KEY="$(node -e 'console.log(require("crypto").randomBytes(32).toString("base64"))')"
+          GOOGLE_CLIENT_SECRET="$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')"
+          EMAIL_PASSWORD="$(node -e 'console.log(require("crypto").randomBytes(16).toString("hex"))')"
+          export CSRF_SECRET FILE_URL_SECRET JWT_ACCESS_SECRET JWT_REFRESH_SECRET \
+            LOGIN_CODE_SECRET DELETION_CODE_SECRET TRANSFER_CODE_SECRET \
+            MFA_ENCRYPTION_KEY EMAIL_ENCRYPTION_KEYS EMAIL_ENCRYPTION_ACTIVE_KEY_VERSION \
+            EMAIL_BLIND_INDEX_KEY GOOGLE_CLIENT_SECRET EMAIL_PASSWORD
+
+          sed -e '/CREATE DATABASE IF NOT EXISTS `kanbanchik_board`/,/;/d' \
+            -e 's/USE `kanbanchik_board`;//' \
+            backend/database/database.sql | MYSQL_PWD="$DB_PASSWORD" mysql -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" "$DB_NAME"
+
+          cleanup() {
+            if [ -n "${BE_PID:-}" ]; then kill "$BE_PID" 2>/dev/null || true; fi
+            if [ -n "${FE_PID:-}" ]; then kill "$FE_PID" 2>/dev/null || true; fi
+          }
           trap cleanup EXIT
-          node backend/dist/app.js &
+
+          (cd backend && exec node dist/app.js) &
           BE_PID=$!
-          for i in $(seq 1 30); do
-            if (echo >/dev/tcp/127.0.0.1/3003) 2>/dev/null; then break; fi
+          BE_READY=0
+          for _ in {1..30}; do
+            if (echo >/dev/tcp/127.0.0.1/3003) 2>/dev/null; then
+              BE_READY=1
+              break
+            fi
             sleep 0.5
           done
-          pnpm --dir frontend exec next start -p 3300 -H 127.0.0.1 &
+          if [ "$BE_READY" -ne 1 ]; then
+            echo "ERROR: Backend failed to start on 127.0.0.1:3003" >&2
+            exit 1
+          fi
+
+          (cd frontend && exec pnpm exec next start -p 3300 -H 127.0.0.1) &
           FE_PID=$!
-          for i in $(seq 1 40); do
-            if curl -fsS http://127.0.0.1:3300/signIn >/dev/null 2>&1; then break; fi
+          FE_READY=0
+          for _ in {1..40}; do
+            if curl -fsS http://127.0.0.1:3300/signIn >/dev/null 2>&1; then
+              FE_READY=1
+              break
+            fi
             sleep 0.5
           done
-          E2E_BASE_URL=http://127.0.0.1:3300 pnpm --dir frontend exec playwright test
+          if [ "$FE_READY" -ne 1 ]; then
+            echo "ERROR: Frontend failed to start on http://127.0.0.1:3300/signIn" >&2
+            exit 1
+          fi
+
+          (cd frontend && E2E_BASE_URL=http://127.0.0.1:3300 pnpm exec playwright test)
       - name: Upload Playwright report on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -233,9 +275,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Validate docker-compose.yml
-        env:
-          GRAFANA_ADMIN_PASSWORD: ci_dummy_password
-        run: docker compose -f docker-compose.yml config >/dev/null
+        run: |
+          GRAFANA_ADMIN_PASSWORD="$(openssl rand -hex 16)"
+          export GRAFANA_ADMIN_PASSWORD
+          docker compose -f docker-compose.yml config >/dev/null
 
   dependency-audit:
     name: Dependency Vulnerability Audit
@@ -249,6 +292,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
+      - name: Block on critical vulnerabilities (root)
+        run: npm audit --audit-level=critical
       - name: Block on critical vulnerabilities (backend)
         working-directory: backend
         run: npm audit --audit-level=critical
