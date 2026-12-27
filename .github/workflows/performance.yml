@@ -1,0 +1,39 @@
+name: Performance (k6)
+
+on:
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: "k6 load scenario"
+        required: true
+        default: "smoke"
+        type: choice
+        options:
+          - smoke
+          - average
+          - stress
+          - spike
+      target_url:
+        description: "Target base URL (must NOT be production without approval)"
+        required: true
+        default: "http://127.0.0.1:3003"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  k6:
+    name: Run k6 (${{ inputs.scenario || 'smoke' }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: grafana/setup-k6-action@v1
+      - name: Execute k6 scenario
+        env:
+          TARGET_URL: ${{ inputs.target_url || 'http://127.0.0.1:3003' }}
+          SCENARIO: ${{ inputs.scenario || 'smoke' }}
+        run: k6 run "tests/performance/${SCENARIO}.js"
