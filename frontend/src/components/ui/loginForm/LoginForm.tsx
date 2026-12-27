@@ -154,6 +154,7 @@ export default function LoginForm({
                                 <InputOTP
                                     maxLength={6}
                                     name="token"
+                                    aria-label="Verification code"
                                     autoFocus
                                     onComplete={handleOtpComplete}
                                 >
@@ -189,6 +190,7 @@ export default function LoginForm({
                         <ZodErrors error={formState?.zodErrors?.token} />
                         {formState?.message && (
                             <div
+                                role="alert"
                                 className={cn(
                                     "flex items-center gap-2 rounded-md text-sm",
                                     formState?.status === "error"
@@ -199,6 +201,7 @@ export default function LoginForm({
                                 <InfoIcon
                                     weight="duotone"
                                     className="size-4 shrink-0"
+                                    aria-hidden="true"
                                 />
                                 <p>{formState?.message}</p>
                             </div>
@@ -268,6 +271,7 @@ export default function LoginForm({
                             name="email"
                             type="email"
                             placeholder="name@example.com"
+                            aria-invalid={!!formState?.zodErrors?.email}
                             className={cn(
                                 "bg-control placeholder:text-control-text focus-visible:ring-1 focus-visible:ring-bright-blue",
                                 formState?.zodErrors?.email
@@ -295,6 +299,7 @@ export default function LoginForm({
                         <PasswordInput
                             id="password"
                             name="password"
+                            aria-invalid={!!formState?.zodErrors?.password}
                             className={cn(
                                 "bg-control placeholder:text-control-text focus-visible:ring-1 focus-visible:ring-bright-blue",
                                 formState?.zodErrors?.password
@@ -312,6 +317,7 @@ export default function LoginForm({
                     </div>
                     {formState?.message && (
                         <div
+                            role="alert"
                             className={cn(
                                 "flex items-center gap-2 rounded-md text-sm",
                                 formState?.status === "error"
@@ -324,6 +330,7 @@ export default function LoginForm({
                             <InfoIcon
                                 weight="duotone"
                                 className="size-4 shrink-0"
+                                aria-hidden="true"
                             />
                             <p>{formState?.message}</p>
                         </div>
@@ -392,6 +399,7 @@ export default function LoginForm({
                 </div>
                 {oauthErrorMessage && (
                     <div
+                        role={googleTermsRequired ? "status" : "alert"}
                         className={cn(
                             "mb-3 flex items-start gap-2 text-sm",
                             googleTermsRequired
@@ -402,6 +410,7 @@ export default function LoginForm({
                         <InfoIcon
                             weight="duotone"
                             className="mt-0.5 size-4 shrink-0"
+                            aria-hidden="true"
                         />
                         <p>{oauthErrorMessage}</p>
                     </div>

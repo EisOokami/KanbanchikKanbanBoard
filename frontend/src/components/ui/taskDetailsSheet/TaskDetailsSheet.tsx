@@ -303,7 +303,9 @@ export default function TaskDetailsSheet({
                     noValidate
                     className="flex min-h-0 flex-1 flex-col"
                 >
-                    <SheetTitle className="hidden"></SheetTitle>
+                    <SheetTitle className="sr-only">
+                        {task.title.trim() || "Task details"}
+                    </SheetTitle>
                     <SheetHeader className="shrink-0 px-6 py-3">
                         <Header
                             isPending={isPending}
@@ -487,6 +489,7 @@ export default function TaskDetailsSheet({
                                 {formState?.status !== "success" &&
                                     formState?.message && (
                                         <div
+                                            role="alert"
                                             className={cn(
                                                 "flex items-center gap-1 rounded-md text-sm",
                                                 formState?.status === "error"
@@ -497,6 +500,7 @@ export default function TaskDetailsSheet({
                                             <InfoIcon
                                                 weight="duotone"
                                                 className="size-4 shrink-0"
+                                                aria-hidden="true"
                                             />
                                             <p>{formState?.message}</p>
                                         </div>

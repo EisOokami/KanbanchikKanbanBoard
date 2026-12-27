@@ -30,7 +30,7 @@ export default function LegalLayout({
     return (
         <div className="grid h-svh overflow-y-auto">
             <Navbar />
-            <main id="main" className="flex-1">
+            <main id="main-content" tabIndex={-1} className="flex-1">
                 <section className="py-16 pb-12 pt-12 md:py-24 md:pb-16 md:pt-16 lg:py-32">
                     <div className="mx-auto w-full max-w-3xl px-4 sm:px-6 lg:px-8">
                         <h1 className="text-balance text-3xl font-semibold tracking-tight sm:text-4xl">

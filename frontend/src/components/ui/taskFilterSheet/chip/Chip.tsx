@@ -20,6 +20,8 @@ export default function Chip({
 }: Readonly<ChipProps>) {
     return (
         <Button
+            type="button"
+            aria-pressed={active}
             onClick={onClick}
             className="h-7 gap-1.5 px-2.5 text-xs font-medium capitalize transition-all hover:opacity-85"
             style={{

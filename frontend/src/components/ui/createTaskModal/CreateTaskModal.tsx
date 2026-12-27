@@ -233,11 +233,12 @@ export default function CreateTaskModal({
                                 size="icon"
                                 variant="ghost"
                                 type="button"
+                                aria-label="Close"
                                 onClick={() => onOpenChange(false)}
                                 className="size-6 text-control-text hover:bg-control-active [&_svg]:size-4"
                                 disabled={isPending}
                             >
-                                <XIcon weight="duotone" />
+                                <XIcon weight="duotone" aria-hidden="true" />
                             </Button>
                         </div>
                     </DialogHeader>
@@ -331,6 +332,7 @@ export default function CreateTaskModal({
                             {formState?.status !== "success" &&
                                 formState?.message && (
                                     <div
+                                        role="alert"
                                         className={cn(
                                             "flex items-center gap-2 rounded-md text-sm",
                                             formState?.status === "error"
@@ -341,6 +343,7 @@ export default function CreateTaskModal({
                                         <InfoIcon
                                             weight="duotone"
                                             className="size-4 shrink-0"
+                                            aria-hidden="true"
                                         />
                                         <p>{formState?.message}</p>
                                     </div>

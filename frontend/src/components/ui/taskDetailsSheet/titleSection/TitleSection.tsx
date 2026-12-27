@@ -5,7 +5,6 @@ import { Textarea } from "../../shadcn/textarea";
 import { useState } from "react";
 import { ZodErrors } from "../../zodErrors/ZodErrors";
 import { BaseAction } from "@/types/actions";
-import { cn } from "@/libs/utils";
 
 interface TitleSectionProps {
     formState: BaseAction | undefined;
@@ -49,34 +48,39 @@ export default function TitleSection({
                 />
             ) : (
                 <>
-                    <h1
-                        onClick={() => {
-                            if (!isPending && hasPermission) {
-                                setEditingTitle(true);
-                            }
-                        }}
-                        className={cn(
-                            "group -mx-2 flex max-w-[550px] items-center gap-2 rounded-md px-2 py-1 text-xl font-bold leading-tight",
-                            hasPermission &&
-                                "cursor-text transition-colors hover:bg-background-secondary",
-                        )}
-                    >
-                        <span className="max-w-[95%] flex-1 break-words">
-                            {title.trim() || (
-                                <span className="text-gray-300 dark:text-gray-700">
-                                    Untitled task
+                    <h1 className="-mx-2 max-w-[550px] text-xl font-bold leading-tight">
+                        {hasPermission ? (
+                            <button
+                                type="button"
+                                disabled={isPending}
+                                onClick={() => setEditingTitle(true)}
+                                className="group flex w-full cursor-text items-center gap-2 rounded-md px-2 py-1 text-left transition-colors hover:bg-background-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            >
+                                <span className="max-w-[95%] flex-1 break-words">
+                                    {title.trim() || (
+                                        <span className="text-gray-300 dark:text-gray-700">
+                                            Untitled task
+                                        </span>
+                                    )}
                                 </span>
-                            )}
-                        </span>
-                        <PencilSimpleIcon
-                            weight="duotone"
-                            size={16}
-                            className={cn(
-                                "text-gray-500 opacity-0",
-                                hasPermission &&
-                                    "transition-opacity group-hover:opacity-100",
-                            )}
-                        />
+                                <PencilSimpleIcon
+                                    weight="duotone"
+                                    size={16}
+                                    aria-hidden="true"
+                                    className="text-gray-500 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+                                />
+                            </button>
+                        ) : (
+                            <span className="flex items-center gap-2 px-2 py-1">
+                                <span className="max-w-[95%] flex-1 break-words">
+                                    {title.trim() || (
+                                        <span className="text-gray-300 dark:text-gray-700">
+                                            Untitled task
+                                        </span>
+                                    )}
+                                </span>
+                            </span>
+                        )}
                     </h1>
                     <input type="hidden" name="title" value={title} />
                 </>

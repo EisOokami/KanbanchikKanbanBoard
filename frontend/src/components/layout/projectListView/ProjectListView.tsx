@@ -93,8 +93,10 @@ export default function ProjectListView({
 
                         return (
                             <div key={column.id}>
-                                <div
-                                    className="mt-3 cursor-pointer rounded-md bg-column transition-colors hover:bg-column-is-over"
+                                <button
+                                    type="button"
+                                    aria-expanded={!collapsed}
+                                    className="mt-3 w-full cursor-pointer rounded-md bg-column text-left transition-colors hover:bg-column-is-over focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                     onClick={() =>
                                         setCollapsedGroups((prevState) => {
                                             const next = new Set(prevState);
@@ -111,7 +113,10 @@ export default function ProjectListView({
                                 >
                                     <div className="px-4 py-2">
                                         <div className="flex items-center gap-2.5">
-                                            <span className="text-muted-foreground transition-transform">
+                                            <span
+                                                className="text-muted-foreground transition-transform"
+                                                aria-hidden="true"
+                                            >
                                                 {collapsed ? (
                                                     <CaretRightIcon
                                                         weight="duotone"
@@ -132,7 +137,7 @@ export default function ProjectListView({
                                             </span>
                                         </div>
                                     </div>
-                                </div>
+                                </button>
                                 {!collapsed && (
                                     <table className="w-full min-w-[960px]">
                                         <thead className="shadow-[inset_0_-1px_0_0_rgba(0,0,0,0.1)] dark:shadow-[inset_0_-1px_0_0_hsl(0_0%_14.9%)]">

@@ -54,34 +54,40 @@ export default function DescriptionSection({
                 />
             ) : (
                 <>
-                    <div
-                        onClick={() => {
-                            if (!isPending && hasPermission) {
-                                setEditingDesc(true);
-                            }
-                        }}
-                        className={cn(
-                            "group/desc min-h-32 max-w-[550px] rounded-md border border-border bg-control px-3 py-2.5 text-sm leading-relaxed",
-                            hasPermission &&
-                                "cursor-text transition-all hover:bg-control-active",
-                        )}
-                    >
-                        <p
-                            className={cn(
-                                "whitespace-pre-wrap break-words",
-                                !description && "text-control-text",
-                            )}
+                    {hasPermission ? (
+                        <button
+                            type="button"
+                            disabled={isPending}
+                            onClick={() => setEditingDesc(true)}
+                            className="group/desc min-h-32 w-full max-w-[550px] cursor-text rounded-md border border-border bg-control px-3 py-2.5 text-left align-top text-sm leading-relaxed transition-all hover:bg-control-active focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         >
-                            {description || "Add a description..."}
-                            {hasPermission && (
+                            <span
+                                className={cn(
+                                    "block whitespace-pre-wrap break-words",
+                                    !description && "text-control-text",
+                                )}
+                            >
+                                {description || "Add a description..."}
                                 <PencilSimpleIcon
                                     weight="duotone"
                                     size={16}
-                                    className="ml-2 inline text-gray-500 opacity-0 transition-opacity group-hover/desc:opacity-100"
+                                    aria-hidden="true"
+                                    className="ml-2 inline text-gray-500 opacity-0 transition-opacity group-hover/desc:opacity-100 group-focus-visible/desc:opacity-100"
                                 />
-                            )}
-                        </p>
-                    </div>
+                            </span>
+                        </button>
+                    ) : (
+                        <div className="min-h-32 max-w-[550px] rounded-md border border-border bg-control px-3 py-2.5 text-sm leading-relaxed">
+                            <p
+                                className={cn(
+                                    "whitespace-pre-wrap break-words",
+                                    !description && "text-control-text",
+                                )}
+                            >
+                                {description || "Add a description..."}
+                            </p>
+                        </div>
+                    )}
                     <input
                         type="hidden"
                         name="description"

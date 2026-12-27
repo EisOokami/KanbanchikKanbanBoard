@@ -4,7 +4,7 @@ import AppSidebar from "@/components/ui/appSidebar/AppSidebar";
 import AccountSettingsProvider from "@/context/AccountSettingsProvider";
 import { getProjectsData, getUserData } from "@/data/loaders";
 import { redirect } from "next/navigation";
-import { MobileBlock } from "@/components/ui/mobileBlock/MobileBlock";
+import { ResponsiveWorkspace } from "@/components/ui/mobileBlock/MobileBlock";
 import TermsUpdateDialog from "@/components/ui/termsUpdateDialog/TermsUpdateDialog";
 
 export default async function MainLayout({
@@ -23,10 +23,7 @@ export default async function MainLayout({
     return (
         <>
             {userData.data.requires_terms_acceptance && <TermsUpdateDialog />}
-            <div className="lg:hidden">
-                <MobileBlock />
-            </div>
-            <div className="hidden overflow-hidden bg-background lg:block">
+            <ResponsiveWorkspace>
                 <SidebarProvider>
                     <AccountSettingsProvider>
                         <AppSidebar
@@ -40,7 +37,7 @@ export default async function MainLayout({
                         </TooltipProvider>
                     </AccountSettingsProvider>
                 </SidebarProvider>
-            </div>
+            </ResponsiveWorkspace>
         </>
     );
 }

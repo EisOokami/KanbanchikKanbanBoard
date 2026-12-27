@@ -4,13 +4,14 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import {
     DndContext,
     DragOverlay,
+    KeyboardSensor,
     PointerSensor,
     useSensor,
     useSensors,
-    closestCorners,
     DragEndEvent,
     DragOverEvent,
     DragStartEvent,
+    Announcements,
 } from "@dnd-kit/core";
 import OverlayTask from "@/components/ui/overlayTask/OverlayTask";
 import KanbanColumn from "@/components/ui/kanbanColumn/KanbanColumn";
@@ -68,6 +69,7 @@ import {
     arrayMove,
     horizontalListSortingStrategy,
     SortableContext,
+    sortableKeyboardCoordinates,
 } from "@dnd-kit/sortable";
 import ColumnOverlay from "@/components/ui/columnOverlay/ColumnOverlay";
 import AIProjectSummary from "@/components/ui/aiProjectSummary/AIProjectSummary";
@@ -101,6 +103,7 @@ export default function Project({
         columnId: number | undefined;
     }>({ isOpen: false, columnId: undefined });
     const [selectedDate, setSelectedDate] = useState<string>();
+    const [announcement, setAnnouncement] = useState<string>("");
     const dragSnapshot = useRef<{ columnId: number; position: number } | null>(
         null,
     );
@@ -116,6 +119,82 @@ export default function Project({
 
     const sensors = useSensors(
         useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
+        useSensor(KeyboardSensor, {
+            coordinateGetter: sortableKeyboardCoordinates,
+        }),
+    );
+
+    const announcements: Announcements = useMemo(
+        () => ({
+            onDragStart({ active }) {
+                if (active.data.current?.type === "column") {
+                    const column = active.data.current.column as Column;
+
+                    return `Picked up column ${column.name}. Use arrow keys to move, Space or Enter to drop, Escape to cancel.`;
+                }
+
+                const task = columns
+                    .flatMap((column) => column.tasks)
+                    .find((item) => item.id === active.id);
+
+                return task
+                    ? `Picked up task ${task.title}. Use arrow keys to move, Space or Enter to drop, Escape to cancel.`
+                    : `Picked up item ${active.id}.`;
+            },
+            onDragOver({ active, over }) {
+                if (!over) {
+                    return undefined;
+                }
+
+                if (active.data.current?.type === "column") {
+                    const targetColumn = columns.find(
+                        (column) => `column-${column.id}` === over.id,
+                    );
+
+                    return targetColumn
+                        ? `Column moved over ${targetColumn.name}.`
+                        : undefined;
+                }
+
+                const overColumn = columns.find(
+                    (column) =>
+                        column.id === over.id ||
+                        column.tasks.some((item) => item.id === over.id),
+                );
+
+                return overColumn
+                    ? `Task moved over column ${overColumn.name}.`
+                    : undefined;
+            },
+            onDragEnd({ active, over }) {
+                if (!over) {
+                    return "Drag cancelled.";
+                }
+
+                if (active.data.current?.type === "column") {
+                    const column = active.data.current.column as Column;
+
+                    return `Dropped column ${column.name}.`;
+                }
+
+                const targetColumn = columns.find(
+                    (column) =>
+                        column.id === over.id ||
+                        column.tasks.some((item) => item.id === over.id),
+                );
+                const task = columns
+                    .flatMap((column) => column.tasks)
+                    .find((item) => item.id === active.id);
+
+                return task && targetColumn
+                    ? `Dropped task ${task.title} in column ${targetColumn.name}.`
+                    : "Item dropped.";
+            },
+            onDragCancel() {
+                return "Drag cancelled. Item returned to its original position.";
+            },
+        }),
+        [columns],
     );
 
     const handleDragStart = (event: DragStartEvent) => {
@@ -385,6 +464,109 @@ export default function Project({
         });
     };
 
+    const handleMoveTaskToColumn = useCallback(
+        async (taskId: number, targetColumnId: number) => {
+            const sourceColumn = columns.find((column) =>
+                column.tasks.some((item) => item.id === taskId),
+            );
+            const targetColumn = columns.find(
+                (column) => column.id === targetColumnId,
+            );
+
+            if (
+                !sourceColumn ||
+                !targetColumn ||
+                sourceColumn.id === targetColumn.id
+            ) {
+                return;
+            }
+
+            const task = sourceColumn.tasks.find((item) => item.id === taskId);
+
+            if (!task) {
+                return;
+            }
+
+            const wipExceeded =
+                targetColumn.wip_limit &&
+                targetColumn.wip_limit > 0 &&
+                targetColumn.tasks.length >= targetColumn.wip_limit;
+
+            if (wipExceeded) {
+                const message = `Cannot move "${task.title}": column "${targetColumn.name}" has reached its WIP limit.`;
+
+                setAnnouncement(message);
+                toast.error("WIP limit reached", { description: message });
+
+                return;
+            }
+
+            const sortedTarget = [...targetColumn.tasks].sort(
+                (first, second) => first.position - second.position,
+            );
+            const { prev, next } = getSurroundingPositions(
+                sortedTarget,
+                sortedTarget.length,
+            );
+            const newPosition = midpoint(prev, next);
+            const movedTask: Task = {
+                ...task,
+                position: newPosition,
+                column: {
+                    ...task.column,
+                    id: targetColumn.id,
+                    name: targetColumn.name,
+                },
+            };
+            const draft = [...sortedTarget, movedTask];
+            const updatedTargetTasks = needsRebalance(prev, next)
+                ? rebalanceTasks(draft)
+                : draft;
+            const previousColumns = columns;
+
+            setColumns((previous) =>
+                previous.map((column) => {
+                    if (column.id === sourceColumn.id) {
+                        return {
+                            ...column,
+                            tasks: column.tasks.filter(
+                                (item) => item.id !== taskId,
+                            ),
+                        };
+                    }
+
+                    if (column.id === targetColumn.id) {
+                        return { ...column, tasks: updatedTargetTasks };
+                    }
+
+                    return column;
+                }),
+            );
+            setAnnouncement(
+                `Moved task "${task.title}" to column "${targetColumn.name}".`,
+            );
+
+            const result = await moveTaskAction({
+                taskId,
+                columnId: targetColumn.id,
+                position:
+                    updatedTargetTasks.find((item) => item.id === taskId)
+                        ?.position ?? newPosition,
+                projectId: projectData.id,
+            });
+
+            if (result && result.status === "error") {
+                setColumns(previousColumns);
+
+                const errorMessage = result.message ?? "Failed to move task.";
+
+                setAnnouncement(errorMessage);
+                toast.error("Error", { description: errorMessage });
+            }
+        },
+        [columns, projectData.id],
+    );
+
     const handleDeleteTask = useCallback(
         async (id: number) => {
             setColumns((prevState) =>
@@ -555,14 +737,19 @@ export default function Project({
                             {(updatedUserData.role === "admin" ||
                                 updatedUserData.role === "owner") && (
                                 <Button
+                                    type="button"
                                     size="icon"
                                     variant="ghost"
+                                    aria-label="Project settings"
                                     className="text-control-text hover:bg-control-active [&_svg]:size-5"
                                     onClick={() =>
                                         handleShowProjectSettings(true)
                                     }
                                 >
-                                    <GearSixIcon weight="duotone" />
+                                    <GearSixIcon
+                                        weight="duotone"
+                                        aria-hidden="true"
+                                    />
                                 </Button>
                             )}
                         </div>
@@ -574,10 +761,15 @@ export default function Project({
                     )}
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 sm:px-8">
-                    <nav className="flex flex-wrap gap-1 rounded-lg border border-border p-1">
+                    <nav
+                        aria-label="Project views"
+                        className="flex flex-wrap gap-1 rounded-lg border border-border p-1"
+                    >
                         {viewModes.map(({ id, label, icon: Icon }) => (
                             <Button
                                 key={id}
+                                type="button"
+                                aria-pressed={selectedMode === id}
                                 variant={
                                     selectedMode === id ? "default" : "ghost"
                                 }
@@ -585,11 +777,11 @@ export default function Project({
                                 className={cn(
                                     "shadow-none",
                                     selectedMode === id
-                                        ? "pointer-events-none bg-control-active text-foreground"
+                                        ? "bg-control-active text-foreground"
                                         : "text-control-text hover:bg-control-active",
                                 )}
                             >
-                                <Icon weight="duotone" />
+                                <Icon weight="duotone" aria-hidden="true" />
                                 {label}
                             </Button>
                         ))}
@@ -620,14 +812,25 @@ export default function Project({
                     </div>
                 </div>
             </header>
+            <div
+                className="sr-only"
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+            >
+                {announcement}
+            </div>
             <DndContext
                 sensors={sensors}
+                accessibility={{ announcements }}
                 collisionDetection={collisionDetection}
                 onDragStart={handleDragStart}
                 onDragOver={handleDragOver}
                 onDragEnd={handleDragEnd}
             >
                 <main
+                    id="main-content"
+                    tabIndex={-1}
                     className={cn(
                         "flex min-h-0 flex-1 flex-col",
                         selectedMode === "overview" && "overflow-y-auto",
@@ -691,8 +894,12 @@ export default function Project({
                                                 <KanbanColumn
                                                     key={column.id}
                                                     column={column}
+                                                    columns={columns}
                                                     onDeleteTask={
                                                         handleDeleteTask
+                                                    }
+                                                    onMoveTask={
+                                                        handleMoveTaskToColumn
                                                     }
                                                     showCreateTask={
                                                         createTaskState.isOpen

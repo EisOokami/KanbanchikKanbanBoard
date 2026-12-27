@@ -21,11 +21,22 @@ export function ThemeToggle({ className }: ThemeToggleProps) {
     return (
         <DropdownMenu>
             <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon" className={className}>
-                    <SunIcon weight="duotone" className="size-5 dark:hidden" />
+                <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label="Toggle color theme"
+                    className={className}
+                >
+                    <SunIcon
+                        weight="duotone"
+                        className="size-5 dark:hidden"
+                        aria-hidden="true"
+                    />
                     <MoonIcon
                         weight="duotone"
                         className="hidden size-5 dark:block"
+                        aria-hidden="true"
                     />
                 </Button>
             </DropdownMenuTrigger>

@@ -102,12 +102,14 @@ export default function TaskFilterSheet({
                             </p>
                         </div>
                         <Button
+                            type="button"
                             size="icon"
                             variant="ghost"
+                            aria-label="Close filters"
                             onClick={() => onOpenChange(false)}
                             className="size-7 text-control-text transition-colors hover:bg-control-active [&_svg]:size-4"
                         >
-                            <XIcon weight="duotone" />
+                            <XIcon weight="duotone" aria-hidden="true" />
                         </Button>
                     </div>
                 </SheetHeader>
@@ -123,6 +125,7 @@ export default function TaskFilterSheet({
                             />
                             <Input
                                 value={filters.search}
+                                aria-label="Search tasks"
                                 placeholder="Search tasks..."
                                 onChange={(e) => {
                                     setFilters((prevState) => ({
@@ -136,10 +139,16 @@ export default function TaskFilterSheet({
                             />
                             {filters.search && (
                                 <button
+                                    type="button"
+                                    aria-label="Clear search"
                                     onClick={() => update({ search: "" })}
-                                    className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400"
+                                    className="absolute right-3 top-1/2 -translate-y-1/2 rounded text-gray-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                 >
-                                    <XIcon weight="duotone" size={16} />
+                                    <XIcon
+                                        weight="duotone"
+                                        size={16}
+                                        aria-hidden="true"
+                                    />
                                 </button>
                             )}
                         </div>

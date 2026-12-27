@@ -11,7 +11,7 @@ export default function Home() {
     return (
         <div className="grid h-svh overflow-y-auto scroll-smooth">
             <Navbar />
-            <main id="main">
+            <main id="main-content" tabIndex={-1}>
                 <Hero />
                 <Features />
                 <Workflow />

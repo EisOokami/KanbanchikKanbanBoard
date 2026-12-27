@@ -203,6 +203,11 @@ export default function Header({
                                     variant="ghost"
                                     size="icon"
                                     type="button"
+                                    aria-label={
+                                        linkCopied
+                                            ? "Invite link copied"
+                                            : "Copy invite link"
+                                    }
                                     onClick={handleCopyLink}
                                     className={cn(
                                         "size-8 transition-colors hover:bg-control-active [&_svg]:size-4",
@@ -213,9 +218,15 @@ export default function Header({
                                     disabled={isPending}
                                 >
                                     {linkCopied ? (
-                                        <CheckIcon weight="duotone" />
+                                        <CheckIcon
+                                            weight="duotone"
+                                            aria-hidden="true"
+                                        />
                                     ) : (
-                                        <LinkIcon weight="duotone" />
+                                        <LinkIcon
+                                            weight="duotone"
+                                            aria-hidden="true"
+                                        />
                                     )}
                                 </Button>
                             </TooltipTrigger>
@@ -231,10 +242,14 @@ export default function Header({
                                             type="button"
                                             variant="ghost"
                                             size="icon"
+                                            aria-label="Delete task"
                                             className="size-8 text-control-text hover:bg-red-50 hover:text-red-400 dark:hover:bg-red-950  dark:hover:text-red-600 [&_svg]:size-4"
                                             disabled={isPending}
                                         >
-                                            <TrashSimpleIcon weight="duotone" />
+                                            <TrashSimpleIcon
+                                                weight="duotone"
+                                                aria-hidden="true"
+                                            />
                                         </Button>
                                     </AlertDialogTrigger>
                                 </TooltipTrigger>
@@ -280,11 +295,12 @@ export default function Header({
                             size="icon"
                             variant="ghost"
                             type="button"
+                            aria-label="Close task details"
                             onClick={() => onOpenChange(false)}
                             className="ml-1 size-8 text-control-text hover:bg-control-active [&_svg]:size-4"
                             disabled={isPending}
                         >
-                            <XIcon weight="duotone" />
+                            <XIcon weight="duotone" aria-hidden="true" />
                         </Button>
                     </TooltipTrigger>
                     <TooltipContent>Close task</TooltipContent>

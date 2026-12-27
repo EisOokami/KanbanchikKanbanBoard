@@ -93,9 +93,11 @@ export default function ProjectTaskRow({
                     <button
                         {...attributes}
                         {...listeners}
+                        type="button"
+                        aria-label={`Reorder task ${task.title}`}
                         onClick={(e) => e.stopPropagation()}
                         className={cn(
-                            "touch-none opacity-0",
+                            "touch-none rounded opacity-0 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                             userData.role === "viewer" ||
                                 (userData.role === "member" &&
                                     userData.id !== task.creator_id &&
@@ -117,9 +119,16 @@ export default function ProjectTaskRow({
                 </div>
             </td>
             <td className="min-w-[240px] py-3 pr-4">
-                <span className="text-sm font-medium leading-snug">
+                <button
+                    type="button"
+                    onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenDetails(task);
+                    }}
+                    className="rounded text-left text-sm font-medium leading-snug focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
                     {task.title}
-                </span>
+                </button>
                 {task.labels.length > 0 && (
                     <div className="mt-1 flex gap-1">
                         {task.labels.slice(0, 2).map((label) => (
@@ -191,6 +200,7 @@ export default function ProjectTaskRow({
                     <div className="flex items-center gap-2">
                         <Progress
                             value={progress}
+                            aria-label={`Subtask progress: ${progress}%`}
                             className="h-1 w-12 [&>*]:bg-bright-blue"
                         />
                         <span className="text-[10px] text-gray-400">
@@ -271,11 +281,16 @@ export default function ProjectTaskRow({
                         <DropdownMenu>
                             <DropdownMenuTrigger asChild>
                                 <Button
+                                    type="button"
                                     variant="ghost"
                                     size="icon"
-                                    className="size-6 text-control-text opacity-0 transition-opacity hover:bg-control-active hover:!opacity-100 group-hover:opacity-50 [&_svg]:size-3.5"
+                                    aria-label={`Task actions for ${task.title}`}
+                                    className="size-6 text-control-text opacity-0 transition-opacity hover:bg-control-active hover:!opacity-100 focus-visible:opacity-100 group-hover:opacity-50 [&_svg]:size-3.5"
                                 >
-                                    <DotsThreeOutlineIcon weight="duotone" />
+                                    <DotsThreeOutlineIcon
+                                        weight="duotone"
+                                        aria-hidden="true"
+                                    />
                                 </Button>
                             </DropdownMenuTrigger>
                             <DropdownMenuContent

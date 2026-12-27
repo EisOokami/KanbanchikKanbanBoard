@@ -367,7 +367,7 @@ export default function LegalDocument({
     return (
         <div className="grid h-svh overflow-y-auto">
             <Navbar />
-            <main id="main" className="flex-1">
+            <main id="main-content" tabIndex={-1} className="flex-1">
                 <section className="py-12 md:py-16 lg:py-24">
                     <div className="mx-auto w-full max-w-3xl px-4 sm:px-6 lg:px-8">
                         <article

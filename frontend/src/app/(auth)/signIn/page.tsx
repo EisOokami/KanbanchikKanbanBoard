@@ -13,6 +13,7 @@ export default async function SignInPage({
 
     return (
         <div className="flex h-screen w-full items-center justify-center px-4">
+            <h1 className="sr-only">Sign in to Kanbanchik</h1>
             <LoginForm
                 redirect={redirect}
                 oauthError={error}

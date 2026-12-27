@@ -16,20 +16,24 @@ import { CSS } from "@dnd-kit/utilities";
 
 interface KanbanColumnProps {
     column: Column;
+    columns: Column[];
     showCreateTask: boolean;
     showPriorityEmoji: boolean;
     userData: User;
     onDeleteTask: (id: number) => void;
+    onMoveTask: (taskId: number, targetColumnId: number) => void;
     onOpenDetails: (task: Task) => void;
     onOpenCreateTask: (columnId?: number) => void;
 }
 
 export default function KanbanColumn({
     column,
+    columns,
     showCreateTask,
     showPriorityEmoji,
     userData,
     onDeleteTask,
+    onMoveTask,
     onOpenDetails,
     onOpenCreateTask,
 }: Readonly<KanbanColumnProps>) {
@@ -73,21 +77,23 @@ export default function KanbanColumn({
         >
             <div className="relative mb-3 flex items-center justify-between rounded-md border border-border bg-background-secondary px-3 py-2">
                 <div className="flex items-center gap-1.5">
-                    {userData.role === "admin" ||
-                        (userData.role === "owner" && (
-                            <button
-                                ref={setActivatorNodeRef}
-                                {...attributes}
-                                {...listeners}
-                                type="button"
-                                className="-ml-1 cursor-grab touch-none text-control-text active:cursor-grabbing"
-                            >
-                                <DotsSixVerticalIcon
-                                    weight="bold"
-                                    className="size-4"
-                                />
-                            </button>
-                        ))}
+                    {(userData.role === "admin" ||
+                        userData.role === "owner") && (
+                        <button
+                            ref={setActivatorNodeRef}
+                            {...attributes}
+                            {...listeners}
+                            type="button"
+                            aria-label={`Reorder column ${column.name}`}
+                            className="-ml-1 cursor-grab touch-none text-control-text active:cursor-grabbing focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
+                        >
+                            <DotsSixVerticalIcon
+                                weight="bold"
+                                className="size-4"
+                                aria-hidden="true"
+                            />
+                        </button>
+                    )}
                     <span className="text-sm font-medium">{column.name}</span>
                     <span className="text-center text-xs">
                         ({column.tasks.length})
@@ -103,12 +109,18 @@ export default function KanbanColumn({
                         userData.role === "owner" ||
                         userData.role === "member") && (
                         <Button
+                            type="button"
                             variant="ghost"
                             size="icon"
+                            aria-label={`Add task to ${column.name}`}
                             onClick={startAdding}
                             className="absolute right-3 size-5 text-control-text hover:bg-control-active"
                         >
-                            <PlusIcon weight="duotone" className="size-3.5" />
+                            <PlusIcon
+                                weight="duotone"
+                                className="size-3.5"
+                                aria-hidden="true"
+                            />
                         </Button>
                     )}
             </div>
@@ -125,9 +137,11 @@ export default function KanbanColumn({
                             <KanbanTask
                                 key={task.id}
                                 task={task}
+                                columns={columns}
                                 userData={userData}
                                 showPriorityEmoji={showPriorityEmoji}
                                 onDelete={onDeleteTask}
+                                onMoveTask={onMoveTask}
                                 onOpenDetails={onOpenDetails}
                             />
                         ))}

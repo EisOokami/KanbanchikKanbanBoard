@@ -58,6 +58,7 @@ export default function SignUpForm() {
                             id="name"
                             name="name"
                             placeholder="Smith"
+                            aria-invalid={!!formState?.zodErrors?.name}
                             className={cn(
                                 "bg-control placeholder:text-control-text focus-visible:ring-1 focus-visible:ring-bright-blue",
                                 formState?.zodErrors?.name
@@ -68,7 +69,7 @@ export default function SignUpForm() {
                                 formState?.formData?.get("name")?.toString() ??
                                 undefined
                             }
-                            autoComplete="name"
+                            autoComplete="given-name"
                         />
                         <ZodErrors error={formState?.zodErrors?.name} />
                     </div>
@@ -78,6 +79,7 @@ export default function SignUpForm() {
                             id="surname"
                             name="surname"
                             placeholder="Winston"
+                            aria-invalid={!!formState?.zodErrors?.surname}
                             className={cn(
                                 "bg-control placeholder:text-control-text focus-visible:ring-1 focus-visible:ring-bright-blue",
                                 formState?.zodErrors?.surname
@@ -89,7 +91,7 @@ export default function SignUpForm() {
                                     ?.get("surname")
                                     ?.toString() ?? undefined
                             }
-                            autoComplete="surname"
+                            autoComplete="family-name"
                         />
                         <ZodErrors error={formState?.zodErrors?.surname} />
                     </div>
@@ -100,6 +102,7 @@ export default function SignUpForm() {
                             name="email"
                             type="email"
                             placeholder="name@example.com"
+                            aria-invalid={!!formState?.zodErrors?.email}
                             className={cn(
                                 "bg-control placeholder:text-control-text focus-visible:ring-1 focus-visible:ring-bright-blue",
                                 formState?.zodErrors?.email
@@ -119,6 +122,7 @@ export default function SignUpForm() {
                         <PasswordInput
                             id="password"
                             name="password"
+                            aria-invalid={!!formState?.zodErrors?.password}
                             className={cn(
                                 "bg-control placeholder:text-control-text focus-visible:ring-1 focus-visible:ring-bright-blue",
                                 formState?.zodErrors?.password
@@ -130,7 +134,7 @@ export default function SignUpForm() {
                                     ?.get("password")
                                     ?.toString() ?? undefined
                             }
-                            autoComplete="current-password"
+                            autoComplete="new-password"
                         />
                         <ZodErrors error={formState?.zodErrors?.password} />
                     </div>
@@ -162,6 +166,7 @@ export default function SignUpForm() {
                     <ZodErrors error={formState?.zodErrors?.terms} />
                     {formState?.message && (
                         <div
+                            role="alert"
                             className={cn(
                                 "flex items-center gap-2 rounded-md text-sm",
                                 formState?.status === "error"
@@ -174,6 +179,7 @@ export default function SignUpForm() {
                             <InfoIcon
                                 weight="duotone"
                                 className="size-4 shrink-0"
+                                aria-hidden="true"
                             />
                             <p>{formState?.message}</p>
                         </div>

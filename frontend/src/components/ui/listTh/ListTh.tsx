@@ -22,23 +22,40 @@ export default function ListTh({
     onSort: (f: SortField) => void;
     Icon?: Icon;
 }>) {
+    const ariaSort =
+        sortField !== field
+            ? "none"
+            : sortDir === "asc"
+              ? "ascending"
+              : "descending";
+
     return (
         <th
+            aria-sort={ariaSort}
             className={cn(
-                "cursor-pointer select-none whitespace-nowrap py-2.5 pr-4 text-left text-sm font-normal tracking-wider",
+                "select-none whitespace-nowrap py-2.5 pr-4 text-left text-sm font-normal tracking-wider",
                 className,
             )}
-            onClick={() => onSort(field)}
         >
-            <span className="flex items-center gap-1 text-muted-foreground transition-colors hover:text-foreground">
-                {Icon && <Icon weight="duotone" className="size-4" />}
+            <button
+                type="button"
+                onClick={() => onSort(field)}
+                className="flex cursor-pointer items-center gap-1 rounded text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+                {Icon && (
+                    <Icon
+                        weight="duotone"
+                        className="size-4"
+                        aria-hidden="true"
+                    />
+                )}
                 {label}
                 <SortIcon
                     field={field}
                     sortField={sortField}
                     sortDir={sortDir}
                 />
-            </span>
+            </button>
         </th>
     );
 }
