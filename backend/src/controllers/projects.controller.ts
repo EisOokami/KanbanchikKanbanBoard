@@ -33,6 +33,11 @@ import {
     projectAnalysisSchema,
 } from "../validation/validation.js";
 import { transporter } from "../utils/email.js";
+import {
+    decryptEmail,
+    encryptEmail,
+    normalizeEmail,
+} from "../services/emailCrypto.service.js";
 import { generateSlug, generateUniqueSlug } from "../utils/slugify.js";
 import path from "path";
 import { unlink } from "fs/promises";
@@ -47,7 +52,11 @@ import {
 import { OTP } from "otplib";
 import { GoogleGenAI } from "@google/genai";
 import { fileUrl } from "../utils/files.js";
-import { checkInviteQuota, invitationFooter } from "../utils/invitations.js";
+import {
+    checkInviteQuota,
+    escapeHtml,
+    invitationFooter,
+} from "../utils/invitations.js";
 
 const otp = new OTP({ strategy: "totp" });
 
@@ -422,14 +431,11 @@ export const getProject = async (req: IGetUserRequest, res: Response) => {
         );
 
         const [owner] = await pool.execute<
-            (Pick<
-                User,
-                "id" | "name" | "surname" | "email" | "avatar_url" | "color"
-            > &
+            (Pick<User, "id" | "name" | "surname" | "avatar_url" | "color"> &
                 RowDataPacket)[]
         >(
             `
-                SELECT id, name, surname, email, avatar_url, color
+                SELECT id, name, surname, avatar_url, color
                 FROM users
                 WHERE id = ?
             `,
@@ -892,16 +898,14 @@ export const exportProjectData = async (
             project.owner_id === userId ||
             requesterRole === "owner" ||
             requesterRole === "admin";
+        const memberEmailCache = new Map<number, string>();
 
         const [owner] = await pool.execute<
-            (Pick<
-                User,
-                "id" | "name" | "surname" | "email" | "avatar_url" | "color"
-            > &
+            (Pick<User, "id" | "name" | "surname" | "avatar_url" | "color"> &
                 RowDataPacket)[]
         >(
             `
-                SELECT id, name, surname, email, avatar_url, color
+                SELECT id, name, surname, avatar_url, color
                 FROM users
                 WHERE id = ?
             `,
@@ -946,9 +950,12 @@ export const exportProjectData = async (
                                 | "surname"
                                 | "avatar_url"
                                 | "color"
-                                | "email"
-                            > &
-                                Pick<
+                            > & {
+                                email_ciphertext?: Buffer;
+                                email_nonce?: Buffer;
+                                email_auth_tag?: Buffer;
+                                email_key_version?: number;
+                            } & Pick<
                                     ProjectMember,
                                     "role" | "status" | "joined_at"
                                 > &
@@ -961,7 +968,11 @@ export const exportProjectData = async (
                                     u.surname,
                                     u.avatar_url,
                                     u.color,
-                                    u.email,
+                                    ${
+                                        includeEmails
+                                            ? "u.email_ciphertext, u.email_nonce, u.email_auth_tag, u.email_key_version,"
+                                            : ""
+                                    }
                                     pm.role,
                                     pm.status,
                                     pm.joined_at
@@ -1109,11 +1120,62 @@ export const exportProjectData = async (
                                 id: task.column_id,
                                 name: task.column_name,
                             },
-                            members: members.map(({ email, ...member }) => ({
-                                ...member,
-                                ...(includeEmails && { email }),
-                                avatar_url: fileUrl(member.avatar_url),
-                            })),
+                            members: members.map(
+                                ({
+                                    email_ciphertext,
+                                    email_nonce,
+                                    email_auth_tag,
+                                    email_key_version,
+                                    ...member
+                                }) => {
+                                    let email: string | undefined;
+
+                                    if (
+                                        includeEmails &&
+                                        email_ciphertext &&
+                                        email_nonce &&
+                                        email_auth_tag &&
+                                        email_key_version !== undefined
+                                    ) {
+                                        const cached = memberEmailCache.get(
+                                            member.id,
+                                        );
+
+                                        if (cached !== undefined) {
+                                            email = cached;
+                                        }
+
+                                        if (cached === undefined) {
+                                            email = decryptEmail(
+                                                {
+                                                    ciphertext:
+                                                        email_ciphertext,
+                                                    nonce: email_nonce,
+                                                    authTag: email_auth_tag,
+                                                    keyVersion:
+                                                        email_key_version,
+                                                },
+                                                {
+                                                    table: "users",
+                                                    column: "email",
+                                                },
+                                            );
+
+                                            memberEmailCache.set(
+                                                member.id,
+                                                email,
+                                            );
+                                        }
+                                    }
+
+                                    return {
+                                        ...member,
+                                        ...(includeEmails &&
+                                            email !== undefined && { email }),
+                                        avatar_url: fileUrl(member.avatar_url),
+                                    };
+                                },
+                            ),
                             labels: taskLabels,
                             categories: taskCategories,
                             subtasks,
@@ -1358,7 +1420,12 @@ export const createProject = async (req: IGetUserRequest, res: Response) => {
 
         if (validatedData.members.length > 0) {
             await Promise.all(
-                validatedData.members.map(async (email) => {
+                validatedData.members.map(async (rawEmail) => {
+                    const email = normalizeEmail(rawEmail);
+                    const encryptedInviteEmail = encryptEmail(email, {
+                        table: "project_invites",
+                        column: "email",
+                    });
                     const token = crypto.randomBytes(32).toString("hex");
                     const expiresAt = new Date(
                         Date.now() + 7 * 24 * 60 * 60 * 1000,
@@ -1367,10 +1434,20 @@ export const createProject = async (req: IGetUserRequest, res: Response) => {
                     await pool.execute<ResultSetHeader>(
                         `
                             INSERT INTO project_invites
-                                (project_id, token, email, created_by, expires_at)
-                            VALUES (?, ?, ?, ?, ?)
+                                (project_id, token, email_ciphertext, email_nonce, email_auth_tag, email_key_version, email_lookup_hash, created_by, expires_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                         `,
-                        [projectId, token, email, userId, expiresAt],
+                        [
+                            projectId,
+                            token,
+                            encryptedInviteEmail.ciphertext,
+                            encryptedInviteEmail.nonce,
+                            encryptedInviteEmail.authTag,
+                            encryptedInviteEmail.keyVersion,
+                            encryptedInviteEmail.lookupHash,
+                            userId,
+                            expiresAt,
+                        ],
                     );
 
                     const inviteUrl = `${process.env.FRONTEND_URL}/invite/${token}`;
@@ -1385,10 +1462,10 @@ export const createProject = async (req: IGetUserRequest, res: Response) => {
                             title: "Project Invitation",
                             heading: "You've been invited",
                             description: `
-                                Hello <strong>${username}</strong>,
+                                Hello <strong>${escapeHtml(username ?? "")}</strong>,
                                 <br><br>
                                 You've been invited to collaborate on
-                                <strong>${validatedData.name}</strong>.
+                                <strong>${escapeHtml(validatedData.name)}</strong>.
                             `,
                             children: `
                                 <div
@@ -2020,7 +2097,12 @@ export const updateProject = async (req: IGetUserRequest, res: Response) => {
 
         if (validatedData.emails && validatedData.emails.length) {
             await Promise.all(
-                validatedData.emails.map(async (email) => {
+                validatedData.emails.map(async (rawEmail) => {
+                    const email = normalizeEmail(rawEmail);
+                    const encryptedInviteEmail = encryptEmail(email, {
+                        table: "project_invites",
+                        column: "email",
+                    });
                     const token = crypto.randomBytes(32).toString("hex");
                     const expiresAt = new Date(
                         Date.now() + 7 * 24 * 60 * 60 * 1000,
@@ -2029,10 +2111,20 @@ export const updateProject = async (req: IGetUserRequest, res: Response) => {
                     await pool.execute<ResultSetHeader>(
                         `
                             INSERT INTO project_invites
-                                (project_id, token, email, created_by, expires_at)
-                            VALUES (?, ?, ?, ?, ?)
+                                (project_id, token, email_ciphertext, email_nonce, email_auth_tag, email_key_version, email_lookup_hash, created_by, expires_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                         `,
-                        [project.id, token, email, userId, expiresAt],
+                        [
+                            project.id,
+                            token,
+                            encryptedInviteEmail.ciphertext,
+                            encryptedInviteEmail.nonce,
+                            encryptedInviteEmail.authTag,
+                            encryptedInviteEmail.keyVersion,
+                            encryptedInviteEmail.lookupHash,
+                            userId,
+                            expiresAt,
+                        ],
                     );
 
                     const inviteUrl = `${process.env.FRONTEND_URL}/invite/${token}`;
@@ -2047,10 +2139,10 @@ export const updateProject = async (req: IGetUserRequest, res: Response) => {
                             title: "Project Invitation",
                             heading: "You've been invited",
                             description: `
-                                Hello <strong>${username}</strong>,
+                                Hello <strong>${escapeHtml(username ?? "")}</strong>,
                                 <br><br>
                                 You've been invited to collaborate on
-                                <strong>${project.name}</strong>.
+                                <strong>${escapeHtml(project.name)}</strong>.
                             `,
                             children: `
                                 <div
@@ -2906,7 +2998,10 @@ export const initiateOwnershipTransfer = async (
                 User,
                 | "id"
                 | "password"
-                | "email"
+                | "email_ciphertext"
+                | "email_nonce"
+                | "email_auth_tag"
+                | "email_key_version"
                 | "name"
                 | "mfa_enabled"
                 | "auth_provider"
@@ -2914,7 +3009,7 @@ export const initiateOwnershipTransfer = async (
                 RowDataPacket)[]
         >(
             `
-                SELECT id, password, email, name, mfa_enabled, auth_provider
+                SELECT id, password, email_ciphertext, email_nonce, email_auth_tag, email_key_version, name, mfa_enabled, auth_provider
                 FROM users
                 WHERE id = ?
             `,
@@ -3028,9 +3123,19 @@ export const initiateOwnershipTransfer = async (
             ],
         );
 
+        const transferRecipientEmail = decryptEmail(
+            {
+                ciphertext: user.email_ciphertext,
+                nonce: user.email_nonce,
+                authTag: user.email_auth_tag,
+                keyVersion: user.email_key_version,
+            },
+            { table: "users", column: "email" },
+        );
+
         const mailOptions = {
             from: process.env.EMAIL_USER,
-            to: user.email,
+            to: transferRecipientEmail,
             subject: `${code} - confirm ownership transfer`,
             html: emailTemplate({
                 logo: "cid:app-logo",
@@ -3484,7 +3589,14 @@ export const resendOwnershipTransferCode = async (
                 | "attempts"
             > & {
                 seconds_since_sent: number;
-            } & Pick<User, "email" | "name"> &
+            } & Pick<
+                    User,
+                    | "email_ciphertext"
+                    | "email_nonce"
+                    | "email_auth_tag"
+                    | "email_key_version"
+                    | "name"
+                > &
                 RowDataPacket)[]
         >(
             `
@@ -3492,7 +3604,7 @@ export const resendOwnershipTransferCode = async (
                     s.id, s.user_id, s.project_id, s.target_member_id,
                     s.method, s.attempts,
                     TIMESTAMPDIFF(SECOND, s.last_sent_at, NOW()) AS seconds_since_sent,
-                    u.email, u.name
+                    u.email_ciphertext, u.email_nonce, u.email_auth_tag, u.email_key_version, u.name
                 FROM ownership_transfer_sessions s
                 JOIN users u ON u.id = s.user_id
                 JOIN projects p ON p.id = s.project_id
@@ -3537,9 +3649,19 @@ export const resendOwnershipTransferCode = async (
             [hashTransferCode(userId, code), 10, session.id],
         );
 
+        const sessionEmail = decryptEmail(
+            {
+                ciphertext: session.email_ciphertext,
+                nonce: session.email_nonce,
+                authTag: session.email_auth_tag,
+                keyVersion: session.email_key_version,
+            },
+            { table: "users", column: "email" },
+        );
+
         const mailOptions = {
             from: process.env.EMAIL_USER,
-            to: session.email,
+            to: sessionEmail,
             subject: `${code} - confirm ownership transfer`,
             html: emailTemplate({
                 logo: "cid:app-logo",

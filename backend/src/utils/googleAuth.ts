@@ -4,6 +4,11 @@ import type { GoogleProfile, User } from "../types/types.js";
 import { pool } from "../db/pool.js";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import { legalVersions } from "./legal.js";
+import {
+    createEmailLookupHash,
+    encryptEmail,
+    normalizeEmail,
+} from "../services/emailCrypto.service.js";
 
 dotenv.config({ quiet: true });
 
@@ -44,7 +49,7 @@ export async function exchangeCodeForProfile(
 
     return {
         googleId: payload.sub,
-        email: payload.email,
+        email: normalizeEmail(payload.email),
         emailVerified: payload.email_verified ?? false,
         name: payload.given_name ?? "unknown",
         surname: payload.family_name ?? "unknown",
@@ -84,6 +89,9 @@ export async function findOrCreateGoogleUser(
         [profile.googleId],
     );
 
+    const normalizedProfileEmail = normalizeEmail(profile.email);
+    const emailLookupHash = createEmailLookupHash(normalizedProfileEmail);
+
     const [byEmail] = byGoogleId[0]
         ? [
               [] as (Pick<
@@ -110,9 +118,9 @@ export async function findOrCreateGoogleUser(
               `
                   SELECT id, google_id, is_verified, terms_version, privacy_version
                   FROM users
-                  WHERE email = ?
+                  WHERE email_lookup_hash = ?
               `,
-              [profile.email],
+              [emailLookupHash],
           );
 
     const existing = byGoogleId[0] ?? byEmail[0];
@@ -125,12 +133,20 @@ export async function findOrCreateGoogleUser(
 
     if (!existing) {
         const now = new Date();
+        const encryptedEmail = encryptEmail(normalizedProfileEmail, {
+            table: "users",
+            column: "email",
+        });
 
         const [result] = await pool.execute<ResultSetHeader>(
             `
                 INSERT INTO users 
                     (
-                        email, 
+                        email_ciphertext,
+                        email_nonce,
+                        email_auth_tag,
+                        email_key_version,
+                        email_lookup_hash,
                         google_id, 
                         auth_provider, 
                         name,
@@ -142,10 +158,14 @@ export async function findOrCreateGoogleUser(
                         privacy_accepted_at,
                         privacy_version
                     )
-                VALUES (?, ?, 'google', ?, ?, ?, NULL, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, 'google', ?, ?, ?, NULL, ?, ?, ?, ?)
             `,
             [
-                profile.email,
+                encryptedEmail.ciphertext,
+                encryptedEmail.nonce,
+                encryptedEmail.authTag,
+                encryptedEmail.keyVersion,
+                encryptedEmail.lookupHash,
                 profile.googleId,
                 profile.name,
                 profile.surname,

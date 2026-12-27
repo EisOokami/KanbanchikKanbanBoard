@@ -1,7 +1,6 @@
 import { UAParser } from "ua-parser-js";
 import type { Request } from "express";
 import { emailTemplate } from "./emailTemplate.js";
-import type { User } from "../types/types.js";
 import dotenv from "dotenv";
 import { transporter } from "./email.js";
 
@@ -16,7 +15,7 @@ const formatLoginTime = (date: Date): string => {
 };
 
 export const sendLoginNotificationEmail = async (
-    user: Pick<User, "id" | "name" | "email">,
+    user: { id: number; name: string; email: string },
     req: Request,
 ): Promise<void> => {
     const ipAddress = req.ip ?? "Unknown";

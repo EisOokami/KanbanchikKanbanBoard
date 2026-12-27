@@ -18,7 +18,16 @@ import {
 import { ZodError } from "zod";
 import { transporter } from "../utils/email.js";
 import { emailTemplate } from "../utils/emailTemplate.js";
-import { checkInviteQuota, invitationFooter } from "../utils/invitations.js";
+import {
+    checkInviteQuota,
+    escapeHtml,
+    invitationFooter,
+} from "../utils/invitations.js";
+import {
+    encryptEmail,
+    normalizeEmail,
+    timingSafeEqualHash,
+} from "../services/emailCrypto.service.js";
 
 dotenv.config({ quiet: true });
 
@@ -232,17 +241,19 @@ export const acceptInvite = async (
             return;
         }
 
-        if (invite.email) {
+        if (invite.email_lookup_hash) {
             const [users] = await pool.execute<
-                (Pick<User, "email"> & RowDataPacket)[]
-            >("SELECT email FROM users WHERE id = ?", [userId]);
+                (Pick<User, "email_lookup_hash"> & RowDataPacket)[]
+            >("SELECT email_lookup_hash FROM users WHERE id = ?", [userId]);
 
             const user = users[0];
 
             if (
                 !user ||
-                user.email.trim().toLowerCase() !==
-                    invite.email.trim().toLowerCase()
+                !timingSafeEqualHash(
+                    user.email_lookup_hash,
+                    invite.email_lookup_hash,
+                )
             ) {
                 req.log.warn(
                     {
@@ -460,7 +471,12 @@ export const memberInvite = async (
 
         if (validatedData.members && validatedData.members.length) {
             await Promise.all(
-                validatedData.members.map(async (email) => {
+                validatedData.members.map(async (rawEmail) => {
+                    const email = normalizeEmail(rawEmail);
+                    const encryptedInviteEmail = encryptEmail(email, {
+                        table: "project_invites",
+                        column: "email",
+                    });
                     const token = crypto.randomBytes(32).toString("hex");
                     const expiresAt = new Date(
                         Date.now() + 7 * 24 * 60 * 60 * 1000,
@@ -469,10 +485,20 @@ export const memberInvite = async (
                     await pool.execute<ResultSetHeader>(
                         `
                             INSERT INTO project_invites
-                                (project_id, token, email, created_by, expires_at)
-                            VALUES (?, ?, ?, ?, ?)
+                                (project_id, token, email_ciphertext, email_nonce, email_auth_tag, email_key_version, email_lookup_hash, created_by, expires_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                         `,
-                        [project.id, token, email, userId, expiresAt],
+                        [
+                            project.id,
+                            token,
+                            encryptedInviteEmail.ciphertext,
+                            encryptedInviteEmail.nonce,
+                            encryptedInviteEmail.authTag,
+                            encryptedInviteEmail.keyVersion,
+                            encryptedInviteEmail.lookupHash,
+                            userId,
+                            expiresAt,
+                        ],
                     );
 
                     const inviteUrl = `${process.env.FRONTEND_URL}/invite/${token}`;
@@ -487,10 +513,10 @@ export const memberInvite = async (
                             title: "Project Invitation",
                             heading: "You've been invited",
                             description: `
-                                Hello <strong>${username}</strong>,
+                                Hello <strong>${escapeHtml(username ?? "")}</strong>,
                                 <br><br>
                                 You've been invited to collaborate on
-                                <strong>${project.name}</strong>.
+                                <strong>${escapeHtml(project.name)}</strong>.
                             `,
                             children: `
                                 <div

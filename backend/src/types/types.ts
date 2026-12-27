@@ -15,7 +15,11 @@ export interface User extends RowDataPacket {
     id: number;
     name: string;
     surname: string;
-    email: string;
+    email_ciphertext: Buffer;
+    email_nonce: Buffer;
+    email_auth_tag: Buffer;
+    email_key_version: number;
+    email_lookup_hash: string;
     password: string | null;
     avatar_url: string | null;
     color: string;
@@ -35,7 +39,11 @@ export interface User extends RowDataPacket {
     terms_version: string;
     privacy_accepted_at: string;
     privacy_version: string;
-    pending_email: string | null;
+    pending_email_ciphertext: Buffer | null;
+    pending_email_nonce: Buffer | null;
+    pending_email_auth_tag: Buffer | null;
+    pending_email_key_version: number | null;
+    pending_email_lookup_hash: string | null;
     email_change_token_hash: string | null;
     email_change_expires_at: string | null;
 }
@@ -140,7 +148,11 @@ export interface ProjectInvite extends RowDataPacket {
     id: number;
     project_id: number;
     token: string;
-    email: string | null;
+    email_ciphertext: Buffer | null;
+    email_nonce: Buffer | null;
+    email_auth_tag: Buffer | null;
+    email_key_version: number | null;
+    email_lookup_hash: string | null;
     created_by: number;
     expires_at: string;
     used: number;

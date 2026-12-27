@@ -49,7 +49,11 @@ const rules: readonly { name: string; sql: string }[] = [
         name: "users.pending_email",
         sql: `
             UPDATE users
-            SET pending_email = NULL,
+            SET pending_email_ciphertext = NULL,
+                pending_email_nonce = NULL,
+                pending_email_auth_tag = NULL,
+                pending_email_key_version = NULL,
+                pending_email_lookup_hash = NULL,
                 email_change_token_hash = NULL,
                 email_change_expires_at = NULL
             WHERE email_change_expires_at < NOW()

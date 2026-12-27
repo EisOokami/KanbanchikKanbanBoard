@@ -26,6 +26,7 @@ import { generateCsrfToken } from "../utils/csrf.js";
 import { createAccessToken, createRefreshToken } from "../utils/jwt.js";
 import bcrypt from "bcryptjs";
 import { sendLoginNotificationEmail } from "../utils/loginNotificationEmail.js";
+import { decryptEmail } from "../services/emailCrypto.service.js";
 
 const otp = new OTP({ strategy: "totp" });
 
@@ -46,8 +47,20 @@ export const setupMfa = async (
         }
 
         const [rows] = await pool.execute<
-            (Pick<User, "id" | "email" | "mfa_enabled"> & RowDataPacket)[]
-        >("SELECT id, email, mfa_enabled FROM users WHERE id = ?", [userId]);
+            (Pick<
+                User,
+                | "id"
+                | "email_ciphertext"
+                | "email_nonce"
+                | "email_auth_tag"
+                | "email_key_version"
+                | "mfa_enabled"
+            > &
+                RowDataPacket)[]
+        >(
+            "SELECT id, email_ciphertext, email_nonce, email_auth_tag, email_key_version, mfa_enabled FROM users WHERE id = ?",
+            [userId],
+        );
 
         const user = rows[0];
 
@@ -86,9 +99,19 @@ export const setupMfa = async (
             return;
         }
 
+        const userEmail = decryptEmail(
+            {
+                ciphertext: user.email_ciphertext,
+                nonce: user.email_nonce,
+                authTag: user.email_auth_tag,
+                keyVersion: user.email_key_version,
+            },
+            { table: "users", column: "email" },
+        );
+
         const otpauthUri = otp.generateURI({
             issuer: "Kanbanchik",
-            label: user.email,
+            label: userEmail,
             secret,
         });
         const qrCodeDataUrl = await QRCode.toDataURL(otpauthUri);
@@ -107,8 +130,6 @@ export const setupMfa = async (
             },
         });
     } catch (error) {
-        console.error(error);
-
         req.log.error(
             {
                 err: error,
@@ -357,7 +378,15 @@ export const verifyMfa = async (req: Request, res: Response): Promise<void> => {
         const [userRows] = await pool.execute<
             (Pick<
                 User,
-                "id" | "name" | "surname" | "email" | "avatar_url" | "color"
+                | "id"
+                | "name"
+                | "surname"
+                | "email_ciphertext"
+                | "email_nonce"
+                | "email_auth_tag"
+                | "email_key_version"
+                | "avatar_url"
+                | "color"
             > &
                 RowDataPacket & { mfa_secret: Buffer | null })[]
         >(
@@ -366,7 +395,10 @@ export const verifyMfa = async (req: Request, res: Response): Promise<void> => {
                     id, 
                     name, 
                     surname, 
-                    email, 
+                    email_ciphertext,
+                    email_nonce,
+                    email_auth_tag,
+                    email_key_version,
                     avatar_url, 
                     color, 
                     mfa_secret 
@@ -512,7 +544,20 @@ export const verifyMfa = async (req: Request, res: Response): Promise<void> => {
             refreshToken,
         });
 
-        sendLoginNotificationEmail(user, req).catch((error) => {
+        const notificationEmail = decryptEmail(
+            {
+                ciphertext: user.email_ciphertext,
+                nonce: user.email_nonce,
+                authTag: user.email_auth_tag,
+                keyVersion: user.email_key_version,
+            },
+            { table: "users", column: "email" },
+        );
+
+        sendLoginNotificationEmail(
+            { id: user.id, name: user.name, email: notificationEmail },
+            req,
+        ).catch((error) => {
             req.log.error(
                 {
                     err: error,
@@ -537,8 +582,6 @@ export const verifyMfa = async (req: Request, res: Response): Promise<void> => {
 
             return;
         }
-
-        console.error(error);
 
         req.log.error(
             {
