@@ -15,6 +15,7 @@ WORKDIR /app
 
 COPY package*.json ./
 COPY assets ./assets
+COPY docs ./docs
 
 RUN npm ci --omit=dev
 

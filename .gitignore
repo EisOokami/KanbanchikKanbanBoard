@@ -1,3 +1,5 @@
-docs/
+/docs/*
+!/docs/openapi.yaml
+!/docs/testing/
 .env
 node_modules/

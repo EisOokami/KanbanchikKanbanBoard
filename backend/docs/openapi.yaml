@@ -1,0 +1,3381 @@
+openapi: "3.1.0"
+info:
+  title: KanbanchikKanbanBoard API
+  version: "0.0.0"
+  description: |
+    REST API specification for the **KanbanchikKanbanBoard** backend (Express 5, TypeScript, MariaDB/MySQL).
+
+    ### Authentication & Security Model
+    - **Access Token (JWT)**: Protected endpoints require `Authorization: Bearer <accessToken>`.
+    - **Refresh Token Cookie**: Rotation and logout read the `refreshToken` httpOnly cookie.
+    - **CSRF Protection**: State-changing routes protected by `verifyCsrf` require the double-submit `csrfToken` cookie matching the `X-CSRF-Token` header. Note: `/auth/mfa/*` endpoints do **not** attach `verifyCsrf`.
+    - **Signed File URLs**: `GET /files/{filename}` requires valid HMAC-signed query parameters (`exp` and `sig`); invalid or expired links return HTTP `404`.
+    - **BYOK AI Key**: AI endpoints (`POST /projects/{id}/ai/summary`, `POST /tasks/{id}/ai/subtasks`) require the caller's own Gemini API key via `x-gemini-api-key`.
+    - **Email Encryption**: User and invitation email addresses are stored encrypted at rest (AES-256-GCM) with HMAC-SHA-256 blind indexes.
+
+    ### Rate Limiting
+    Global rate limiting (300 requests / 15 min per user or IP) plus stricter per-route limiters apply.
+
+    ### Production Toggle
+    Swagger UI and `/api-docs.json` are enabled by default in development and disabled by default in production (`ENABLE_SWAGGER=true|false`).
+  license:
+    name: MIT
+servers:
+  - url: http://localhost:3001
+    description: Local development server
+  - url: https://api-kanban.example.com
+    description: Production server placeholder (override via SWAGGER_SERVER_URL or BACKEND_URL)
+tags:
+  - name: Authentication
+    description: Registration, email verification, login, email-code 2FA, token refresh, logout, password reset, and Google OAuth.
+  - name: MFA
+    description: "TOTP multi-factor authentication endpoints (note: mounted without `verifyCsrf`)."
+  - name: Users
+    description: Profile, GDPR export, legal terms consent, sessions, email change, password updates, and account deletion.
+  - name: Projects
+    description: Project CRUD, role management, member removal, column reordering, GDPR project export, and ownership transfer.
+  - name: Tasks
+    description: Task CRUD, fractional-index drag-and-drop movement, filter options, comments, and subtask creation.
+  - name: Uploads
+    description: Task attachment and user avatar uploads/deletions (multer disk storage, max 5 MB / 5 files, magic-byte validation).
+  - name: Invitations
+    description: Invite link generation, link acceptance, and email-based project invitations.
+  - name: Files
+    description: Signed, expiring static file download endpoint for attachments and avatars.
+  - name: AI Assistant
+    description: Bring-your-own-key (Gemini) project summary and task subtask suggestions.
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: JWT access token issued after login, verification, Google exchange, or token refresh.
+    refreshTokenCookie:
+      type: apiKey
+      in: cookie
+      name: refreshToken
+      description: Refresh JWT cookie used by `/auth/refresh` and `/auth/logout`.
+    csrfCookie:
+      type: apiKey
+      in: cookie
+      name: csrfToken
+      description: Double-submit CSRF cookie issued by the server.
+    csrfHeader:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+      description: Must match `csrfToken` cookie on CSRF-protected mutating requests.
+    geminiApiKey:
+      type: apiKey
+      in: header
+      name: x-gemini-api-key
+      description: Caller-supplied Google Gemini API key matching `^[A-Za-z0-9._-]{20,200}$`.
+
+  parameters:
+    NumericIdParam:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^\\d+$"
+      description: Positive numeric identifier.
+      example: "12"
+    CommentIdParam:
+      name: commentId
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^\\d+$"
+      description: Positive numeric comment identifier.
+      example: "5"
+    ProjectSlugParam:
+      name: slug
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 200
+        pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+      description: Project URL slug. Historical slugs trigger a `301` redirect on `GET /projects/{slug}`.
+      example: my-kanban-project
+    SessionIdParam:
+      name: sessionId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: UUID of a target active session.
+
+  schemas:
+    StatusMessageResponse:
+      type: object
+      required: [status, message]
+      properties:
+        status:
+          type: string
+          const: success
+        message:
+          type: string
+
+    ErrorResponse:
+      type: object
+      required: [status, message]
+      properties:
+        status:
+          type: string
+          const: error
+        message:
+          type: string
+
+    ErrorWithDataResponse:
+      type: object
+      required: [status, message]
+      properties:
+        status:
+          type: string
+          const: error
+        message:
+          type: string
+        data:
+          type: object
+          additionalProperties: true
+
+    ValidationDetailItem:
+      type: object
+      required: [field, message]
+      properties:
+        field:
+          type: ["string", "integer", "null"]
+        message:
+          type: string
+
+    MiddlewareValidationError:
+      type: object
+      required: [error, details]
+      properties:
+        error:
+          type: string
+          const: Invalid data
+        details:
+          type: array
+          items:
+            $ref: "#/components/schemas/ValidationDetailItem"
+
+    ControllerValidationError:
+      type: object
+      required: [status, message, details]
+      properties:
+        status:
+          type: string
+          const: error
+        message:
+          type: string
+          const: Invalid data
+        details:
+          type: array
+          items:
+            $ref: "#/components/schemas/ValidationDetailItem"
+
+    RateLimitError:
+      type: object
+      required: [status, error, message]
+      properties:
+        status:
+          type: integer
+          const: 429
+        error:
+          type: string
+          const: Too many requests
+        message:
+          type: string
+
+    PasswordString:
+      type: string
+      format: password
+      minLength: 8
+      maxLength: 255
+      pattern: "^(?=.*[a-z])(?=.*[A-Z])(?=.*\\d)(?=.*[^\\w\\s]).+$"
+      description: 8–255 characters with uppercase, lowercase, digit, and special character.
+
+    EmailString:
+      type: string
+      format: email
+      minLength: 1
+      maxLength: 255
+
+    HexColor:
+      type: string
+      minLength: 7
+      maxLength: 7
+      pattern: "^#[0-9A-Fa-f]{6}$"
+      example: "#3B82F6"
+
+    SlugString:
+      type: string
+      minLength: 1
+      maxLength: 200
+      pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+
+    NamedColorItem:
+      type: object
+      required: [name, color]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        name:
+          type: string
+          minLength: 1
+          maxLength: 150
+        color:
+          $ref: "#/components/schemas/HexColor"
+
+    ColumnInput:
+      type: object
+      required: [name, position, wip_limit]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        name:
+          type: string
+          minLength: 1
+          maxLength: 150
+        position:
+          type: integer
+          minimum: 0
+        wip_limit:
+          type: ["integer", "null"]
+          minimum: 1
+          maximum: 999
+
+    MemberInput:
+      type: object
+      required: [id, name, surname, role, color, status]
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        surname:
+          type: string
+          minLength: 1
+          maxLength: 100
+        avatar_url:
+          type: ["string", "null"]
+          format: uri
+          maxLength: 500
+        role:
+          type: string
+          enum: [owner, admin, member, viewer]
+        joined_at:
+          type: string
+          format: date-time
+        color:
+          $ref: "#/components/schemas/HexColor"
+        status:
+          type: string
+          enum: [active, pending]
+
+    SubtaskInput:
+      type: object
+      required: [title, is_done]
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 150
+        position:
+          type: integer
+          minimum: 0
+          maximum: 255
+          default: 0
+        is_done:
+          type: boolean
+
+    RegisterRequest:
+      type: object
+      required: [name, surname, email, password, terms]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        surname:
+          type: string
+          minLength: 1
+          maxLength: 100
+        email:
+          $ref: "#/components/schemas/EmailString"
+        password:
+          $ref: "#/components/schemas/PasswordString"
+        avatar_url:
+          type: ["string", "null"]
+          format: uri
+          maxLength: 500
+        color:
+          $ref: "#/components/schemas/HexColor"
+        terms:
+          type: string
+          const: "on"
+          description: Confirms acceptance of Terms, Privacy Policy, and 18+ age requirement.
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          $ref: "#/components/schemas/EmailString"
+        password:
+          $ref: "#/components/schemas/PasswordString"
+        acceptTerms:
+          type: boolean
+
+    AuthTokensResponse:
+      type: object
+      required: [status, message, accessToken, refreshToken]
+      properties:
+        status:
+          type: string
+          const: success
+        message:
+          type: string
+        accessToken:
+          type: string
+        refreshToken:
+          type: string
+
+    LoginChallengeResponse:
+      type: object
+      required: [status, message, tempToken]
+      properties:
+        status:
+          type: string
+          const: success
+        message:
+          type: string
+        requiresMfa:
+          type: boolean
+        requiresEmailCode:
+          type: boolean
+        tempToken:
+          type: string
+
+    VerifyEmailCodeRequest:
+      type: object
+      required: [tempToken, code]
+      properties:
+        tempToken:
+          type: string
+          minLength: 1
+          maxLength: 255
+        code:
+          type: string
+          pattern: "^\\d{6}$"
+
+    TempTokenRequest:
+      type: object
+      required: [tempToken]
+      properties:
+        tempToken:
+          type: string
+          minLength: 1
+          maxLength: 255
+
+    EmailOnlyRequest:
+      type: object
+      required: [email]
+      properties:
+        email:
+          $ref: "#/components/schemas/EmailString"
+
+    ResetPasswordRequest:
+      type: object
+      required: [token, password, id]
+      properties:
+        token:
+          type: string
+        password:
+          $ref: "#/components/schemas/PasswordString"
+        id:
+          type: integer
+          minimum: 1
+
+    GoogleExchangeRequest:
+      type: object
+      required: [code]
+      properties:
+        code:
+          type: string
+          minLength: 1
+
+    CreateProjectRequest:
+      type: object
+      required:
+        - icon
+        - color
+        - name
+        - status
+        - showPriorityEmoji
+        - labels
+        - categories
+        - members
+        - columns
+      properties:
+        icon:
+          type: string
+          minLength: 1
+          maxLength: 10
+        color:
+          $ref: "#/components/schemas/HexColor"
+        name:
+          type: string
+          minLength: 1
+          maxLength: 150
+        description:
+          type: ["string", "null"]
+          maxLength: 500
+        status:
+          type: string
+          enum: [active, paused, completed, archived]
+        showPriorityEmoji:
+          type: boolean
+        labels:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/NamedColorItem"
+        categories:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/NamedColorItem"
+        members:
+          type: array
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/EmailString"
+        columns:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/ColumnInput"
+
+    UpdateProjectRequest:
+      type: object
+      required:
+        - slug
+        - icon
+        - color
+        - name
+        - status
+        - showPriorityEmoji
+        - labels
+        - newLabels
+        - categories
+        - newCategories
+        - emails
+        - columns
+        - newColumns
+        - members
+      properties:
+        slug:
+          $ref: "#/components/schemas/SlugString"
+        icon:
+          type: string
+          minLength: 1
+          maxLength: 10
+        color:
+          $ref: "#/components/schemas/HexColor"
+        name:
+          type: string
+          minLength: 1
+          maxLength: 150
+        description:
+          type: ["string", "null"]
+          maxLength: 500
+        status:
+          type: string
+          enum: [active, paused, completed, archived]
+        showPriorityEmoji:
+          type: boolean
+        labels:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/NamedColorItem"
+        newLabels:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/NamedColorItem"
+        deletedLabelIds:
+          type: array
+          items:
+            type: integer
+            minimum: 1
+          default: []
+        categories:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/NamedColorItem"
+        newCategories:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/NamedColorItem"
+        deletedCategoryIds:
+          type: array
+          items:
+            type: integer
+            minimum: 1
+          default: []
+        emails:
+          type: array
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/EmailString"
+        columns:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/ColumnInput"
+        newColumns:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/ColumnInput"
+        deletedColumnIds:
+          type: array
+          items:
+            type: integer
+            minimum: 1
+          default: []
+        members:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/MemberInput"
+
+    CreateTaskRequest:
+      type: object
+      required:
+        - title
+        - priority
+        - showProgress
+        - slug
+        - columnId
+        - categories
+        - newCategories
+        - members
+        - labels
+        - newLabels
+        - subtasks
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 255
+        description:
+          type: ["string", "null"]
+          maxLength: 5000
+        priority:
+          type: string
+          enum: [low, medium, high, critical]
+        dueDate:
+          type: ["string", "null"]
+          format: date
+          description: Must be within 3 years from the current date.
+        startDate:
+          type: ["string", "null"]
+          format: date
+          description: Must be within 3 years from the current date.
+        showProgress:
+          type: boolean
+        slug:
+          $ref: "#/components/schemas/SlugString"
+        columnId:
+          type: integer
+          minimum: 1
+        categories:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/NamedColorItem"
+        newCategories:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/NamedColorItem"
+        members:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/MemberInput"
+        labels:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/NamedColorItem"
+        newLabels:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/NamedColorItem"
+        subtasks:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/SubtaskInput"
+
+    UpdateTaskRequest:
+      type: object
+      required:
+        - title
+        - priority
+        - showProgress
+        - taskId
+        - columnId
+        - categories
+        - members
+        - labels
+        - subtasks
+        - newSubtasks
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 255
+        description:
+          type: ["string", "null"]
+          maxLength: 5000
+        priority:
+          type: string
+          enum: [low, medium, high, critical]
+        dueDate:
+          type: ["string", "null"]
+          format: date
+        startDate:
+          type: ["string", "null"]
+          format: date
+        showProgress:
+          type: boolean
+        taskId:
+          type: integer
+          minimum: 1
+        columnId:
+          type: integer
+          minimum: 1
+        categories:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/NamedColorItem"
+        members:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/MemberInput"
+        labels:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/NamedColorItem"
+        subtasks:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/SubtaskInput"
+        newSubtasks:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/SubtaskInput"
+
+    MoveTaskRequest:
+      type: object
+      required: [taskId, columnId, position]
+      properties:
+        taskId:
+          type: integer
+          minimum: 1
+        columnId:
+          type: integer
+          minimum: 1
+        position:
+          type: number
+          exclusiveMinimum: 0.000000001
+          description: Fractional index ordering value (> 1e-9, finite, <= Number.MAX_SAFE_INTEGER).
+
+    CommentBodyRequest:
+      type: object
+      required: [body]
+      properties:
+        body:
+          type: string
+          minLength: 1
+          maxLength: 2000
+
+    AddSubtasksRequest:
+      type: object
+      additionalProperties: false
+      required: [subtasks]
+      properties:
+        subtasks:
+          type: array
+          minItems: 1
+          maxItems: 7
+          items:
+            type: object
+            additionalProperties: false
+            required: [title]
+            properties:
+              title:
+                type: string
+                minLength: 1
+                maxLength: 150
+
+    UserProfile:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        surname:
+          type: string
+        email:
+          type: string
+          format: email
+          description: Decrypted server-side for the authenticated user.
+        avatar_url:
+          type: ["string", "null"]
+        color:
+          type: ["string", "null"]
+        mfa_enabled:
+          type: boolean
+        auth_provider:
+          type: string
+          enum: [local, google]
+        requires_terms_acceptance:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    ProjectSummaryObject:
+      type: object
+      additionalProperties: true
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        slug:
+          type: string
+        icon:
+          type: string
+        color:
+          type: string
+        description:
+          type: ["string", "null"]
+        status:
+          type: string
+          enum: [active, paused, completed, archived]
+        role:
+          type: string
+          enum: [owner, admin, member, viewer]
+
+    TaskSummaryObject:
+      type: object
+      additionalProperties: true
+      properties:
+        id:
+          type: integer
+        title:
+          type: string
+        slug:
+          type: string
+        description:
+          type: ["string", "null"]
+        priority:
+          type: string
+          enum: [low, medium, high, critical]
+        column_id:
+          type: integer
+        position:
+          type: number
+        show_progress:
+          type: boolean
+
+    AttachmentObject:
+      type: object
+      additionalProperties: true
+      properties:
+        id:
+          type: integer
+        task_id:
+          type: ["integer", "null"]
+        uploader_id:
+          type: integer
+        filename:
+          type: string
+        file_url:
+          type: string
+          description: HMAC-signed expiring URL.
+        mime_type:
+          type: string
+        size_bytes:
+          type: integer
+
+  responses:
+    Unauthorized:
+      description: Missing, invalid, or expired JWT/credentials.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Forbidden:
+      description: Insufficient project role or CSRF token invalid.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: Resource not found or not accessible.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    ValidationError:
+      description: Invalid request payload.
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - $ref: "#/components/schemas/MiddlewareValidationError"
+              - $ref: "#/components/schemas/ControllerValidationError"
+    RateLimited:
+      description: Rate limit exceeded.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/RateLimitError"
+    InternalError:
+      description: Unexpected server error.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+paths:
+  /auth/register:
+    post:
+      operationId: registerUser
+      tags: [Authentication]
+      summary: Register a new user account
+      description: 'Creates an unverified user account, encrypts email at rest, stores legal acceptance versions, and sends a verification email. Rate limit: 5 requests / 1 hour.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterRequest"
+      responses:
+        "201":
+          description: User registered.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessageResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "409":
+          description: Email already registered.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /auth/verify-email:
+    get:
+      operationId: verifyEmail
+      tags: [Authentication]
+      summary: Verify email address via token
+      description: 'Rate limit: 5 requests / 1 hour.'
+      parameters:
+        - name: token
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        "200":
+          description: Email verified or already verified.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessageResponse"
+        "400":
+          description: Missing, invalid, or expired token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /auth/resend-verification:
+    post:
+      operationId: resendVerificationEmail
+      tags: [Authentication]
+      summary: Resend email verification link
+      description: 'Returns HTTP 200 regardless of whether the account exists. Rate limit: 5 requests / 1 hour.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EmailOnlyRequest"
+      responses:
+        "200":
+          description: Generic success message.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessageResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /auth/login:
+    post:
+      operationId: loginUser
+      tags: [Authentication]
+      summary: Start password login (MFA or email-code challenge)
+      description: 'Issues either a TOTP MFA challenge or a 6-digit emailed login code challenge. Rate limit: 5 requests / 15 min per IP+email.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: Second-factor challenge created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginChallengeResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          description: 'Invalid credentials or outdated Terms requiring `acceptTerms: true`.'
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorWithDataResponse"
+        "403":
+          description: Email not verified.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorWithDataResponse"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /auth/login/email-code/verify:
+    post:
+      operationId: verifyLoginEmailCode
+      tags: [Authentication]
+      summary: Complete login with emailed 6-digit code
+      description: 'Rate limit: 5 requests / 1 hour.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyEmailCodeRequest"
+      responses:
+        "200":
+          description: Tokens issued and `csrfToken` cookie set.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthTokensResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /auth/login/email-code/resend:
+    post:
+      operationId: resendLoginEmailCode
+      tags: [Authentication]
+      summary: Resend login email verification code
+      description: 'Rate limit: 5 requests / 1 hour (plus 60s cooldown).'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TempTokenRequest"
+      responses:
+        "200":
+          description: New verification code sent.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessageResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /auth/forgot-password:
+    post:
+      operationId: forgotPassword
+      tags: [Authentication]
+      summary: Request password reset email
+      description: 'Rate limit: 5 requests / 1 hour.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EmailOnlyRequest"
+      responses:
+        "200":
+          description: Generic password reset message.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessageResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /auth/reset-password:
+    post:
+      operationId: resetPassword
+      tags: [Authentication]
+      summary: Reset password with emailed token
+      description: 'Updates password, revokes sessions, and returns HTTP `201`. Rate limit: 10 requests / 1 hour.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResetPasswordRequest"
+      responses:
+        "201":
+          description: 'Password reset completed (note: returns HTTP `201`).'
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessageResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /auth/refresh:
+    post:
+      operationId: refreshTokens
+      tags: [Authentication]
+      summary: Rotate refresh token and issue new access token
+      description: 'Returns HTTP `201`. Rate limit: 30 requests / 1 hour per user or IP.'
+      security:
+        - refreshTokenCookie: []
+          csrfCookie: []
+          csrfHeader: []
+      responses:
+        "201":
+          description: 'Tokens rotated (note: returns HTTP `201`).'
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthTokensResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /auth/logout:
+    post:
+      operationId: logoutUser
+      tags: [Authentication]
+      summary: Revoke current session and clear auth cookies
+      description: 'Returns HTTP `201`. Rate limit: 5 requests / 1 hour per user or IP.'
+      security:
+        - bearerAuth: []
+          refreshTokenCookie: []
+          csrfCookie: []
+          csrfHeader: []
+      responses:
+        "201":
+          description: 'Logged out (note: returns HTTP `201`).'
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessageResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /auth/google:
+    get:
+      operationId: googleAuthStart
+      tags: [Authentication]
+      summary: Start Google OAuth 2.0 login flow
+      description: Sets `google_oauth_state` cookie and redirects (`302`) to Google.
+      parameters:
+        - name: terms
+          in: query
+          required: false
+          description: 'Pass `"accepted"` to append `.t` consent flag to OAuth state.'
+          schema:
+            type: string
+            enum: [accepted]
+      responses:
+        "302":
+          description: Redirect to Google OAuth authorization screen.
+
+  /auth/google/callback:
+    get:
+      operationId: googleAuthCallback
+      tags: [Authentication]
+      summary: Google OAuth 2.0 callback handler
+      parameters:
+        - name: code
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: state
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "302":
+          description: Redirect to frontend with one-time exchange code or error parameter.
+
+  /auth/google/exchange:
+    post:
+      operationId: googleAuthExchange
+      tags: [Authentication]
+      summary: Exchange Google OAuth code for tokens or MFA challenge
+      description: 'Rate limit: 5 requests / 1 hour.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GoogleExchangeRequest"
+      responses:
+        "200":
+          description: Session tokens or MFA challenge.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/AuthTokensResponse"
+                  - $ref: "#/components/schemas/LoginChallengeResponse"
+        "400":
+          description: Missing, invalid, or expired code.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /auth/mfa/setup:
+    post:
+      operationId: setupMfa
+      tags: [MFA]
+      summary: Generate TOTP secret and QR code
+      description: 'Mounted without `verifyCsrf`. Rate limit: 5 requests / 1 hour.'
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: QR code data URL and manual entry key.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  message:
+                    type: string
+                  data:
+                    type: object
+                    properties:
+                      qrCode:
+                        type: string
+                      manualEntryKey:
+                        type: string
+        "400":
+          description: MFA already enabled.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /auth/mfa/enable:
+    post:
+      operationId: enableMfa
+      tags: [MFA]
+      summary: Confirm and enable TOTP MFA
+      description: 'Mounted without `verifyCsrf`. Rate limit: 5 requests / 1 hour.'
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token:
+                  type: string
+                  pattern: "^\\d{6}$"
+      responses:
+        "200":
+          description: MFA enabled.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessageResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /auth/mfa/verify:
+    post:
+      operationId: verifyMfa
+      tags: [MFA]
+      summary: Complete login using TOTP or backup code
+      description: 'Mounted without `verifyCsrf`. Rate limit: 5 requests / 1 hour.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tempToken, token]
+              properties:
+                tempToken:
+                  type: string
+                  minLength: 1
+                token:
+                  type: string
+                  minLength: 1
+                  maxLength: 9
+      responses:
+        "200":
+          description: Session tokens issued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthTokensResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /auth/mfa/disable:
+    post:
+      operationId: disableMfa
+      tags: [MFA]
+      summary: Disable TOTP MFA
+      description: 'Mounted without `verifyCsrf`. Rate limit: 5 requests / 1 hour.'
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password:
+                  $ref: "#/components/schemas/PasswordString"
+                token:
+                  type: string
+                  pattern: "^\\d{6}$"
+      responses:
+        "200":
+          description: MFA disabled.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessageResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /auth/mfa/regenerate-backup-codes:
+    post:
+      operationId: regenerateMfaBackupCodes
+      tags: [MFA]
+      summary: Regenerate 10 single-use backup codes
+      description: 'Mounted without `verifyCsrf`. Rate limit: 5 requests / 1 hour.'
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password:
+                  $ref: "#/components/schemas/PasswordString"
+      responses:
+        "200":
+          description: New backup codes returned once.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  message:
+                    type: string
+                  data:
+                    type: object
+                    properties:
+                      backupCodes:
+                        type: array
+                        minItems: 10
+                        maxItems: 10
+                        items:
+                          type: string
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /users/me:
+    get:
+      operationId: getCurrentUser
+      tags: [Users]
+      summary: Get authenticated user profile
+      description: Decrypts the authenticated user's email on the backend and returns profile metadata plus legal terms status.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: User profile retrieved.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, message, user]
+                properties:
+                  status:
+                    type: string
+                    const: success
+                  message:
+                    type: string
+                  user:
+                    $ref: "#/components/schemas/UserProfile"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /users/me/sessions:
+    get:
+      operationId: listUserSessions
+      tags: [Users]
+      summary: List active user sessions
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: 'Active sessions list (`Cache-Control: no-store`).'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  message:
+                    type: string
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: revokeAllOtherSessions
+      tags: [Users]
+      summary: Revoke all other active sessions
+      description: 'Rate limit: 5 requests / 1 hour.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      responses:
+        "200":
+          description: Other sessions revoked.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessageResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /users/me/sessions/{sessionId}:
+    delete:
+      operationId: revokeUserSession
+      tags: [Users]
+      summary: Revoke a specific active session
+      description: 'Rate limit: 5 requests / 1 hour.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/SessionIdParam"
+      responses:
+        "200":
+          description: Session revoked.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessageResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Cannot revoke current session via this endpoint.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /users/me/export:
+    get:
+      operationId: exportAccountData
+      tags: [Users]
+      summary: Export authenticated user's GDPR account data
+      description: 'Returns a JSON export of personal data (`Cache-Control: no-store`). Rate limit: 10 requests / 1 hour.'
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: GDPR account data export.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /users/me/accept-terms:
+    post:
+      operationId: acceptTerms
+      tags: [Users]
+      summary: Accept current Terms of Service and Privacy Policy
+      description: 'Rate limit: 10 requests / 1 hour.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [acceptTerms]
+              properties:
+                acceptTerms:
+                  type: boolean
+                  const: true
+      responses:
+        "200":
+          description: Terms accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessageResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /users/update-profile:
+    post:
+      operationId: updateProfile
+      tags: [Users]
+      summary: Update profile details and optionally request email change
+      description: 'Note: returns `user` as a single-element array. Rate limit: 5 requests / 1 hour.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, surname, email]
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 100
+                surname:
+                  type: string
+                  minLength: 1
+                  maxLength: 100
+                email:
+                  $ref: "#/components/schemas/EmailString"
+                color:
+                  type: ["string", "null"]
+                  pattern: "^#[0-9A-Fa-f]{6}$"
+                currentPassword:
+                  type: string
+                  minLength: 8
+                  maxLength: 255
+      responses:
+        "200":
+          description: Profile updated (and pending email confirmation sent if email changed).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, message, user]
+                properties:
+                  status:
+                    type: string
+                    const: success
+                  message:
+                    type: string
+                  data:
+                    type: object
+                    properties:
+                      pendingEmail:
+                        type: string
+                        format: email
+                  user:
+                    type: array
+                    minItems: 1
+                    maxItems: 1
+                    items:
+                      $ref: "#/components/schemas/UserProfile"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: Email already in use.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /users/confirm-email-change:
+    get:
+      operationId: confirmEmailChange
+      tags: [Users]
+      summary: Confirm pending email address change via query token
+      description: 'Rate limit: 10 requests / 1 hour.'
+      parameters:
+        - name: token
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-f0-9]{64}$"
+      responses:
+        "200":
+          description: Email address updated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessageResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "409":
+          description: Email already in use.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /users/change-password:
+    post:
+      operationId: changePassword
+      tags: [Users]
+      summary: Change account password
+      description: 'Rate limit: 5 requests / 1 hour.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currentPassword, newPassword]
+              properties:
+                currentPassword:
+                  $ref: "#/components/schemas/PasswordString"
+                newPassword:
+                  $ref: "#/components/schemas/PasswordString"
+      responses:
+        "200":
+          description: Password updated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessageResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /users/set-password:
+    post:
+      operationId: setPassword
+      tags: [Users]
+      summary: Set initial password for a Google OAuth account
+      description: 'Rate limit: 5 requests / 1 hour.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [newPassword]
+              properties:
+                newPassword:
+                  $ref: "#/components/schemas/PasswordString"
+      responses:
+        "200":
+          description: Password set.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessageResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /users/{id}/delete/initiate:
+    post:
+      operationId: initiateAccountDeletion
+      tags: [Users]
+      summary: Initiate two-step account deletion
+      description: 'Rate limit: 5 requests / 1 hour.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/NumericIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                password:
+                  $ref: "#/components/schemas/PasswordString"
+      responses:
+        "200":
+          description: Deletion challenge created (TOTP or emailed code).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginChallengeResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /users/{id}/delete/confirm:
+    post:
+      operationId: confirmAccountDeletion
+      tags: [Users]
+      summary: Confirm permanent account deletion
+      description: 'Rate limit: 5 requests / 1 hour.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/NumericIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tempToken, code]
+              properties:
+                tempToken:
+                  type: string
+                  minLength: 1
+                code:
+                  type: string
+                  minLength: 1
+                  maxLength: 20
+      responses:
+        "200":
+          description: Account deleted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessageResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /users/{id}/delete/resend-code:
+    post:
+      operationId: resendAccountDeletionCode
+      tags: [Users]
+      summary: Resend account deletion confirmation code
+      description: 'Rate limit: 5 requests / 1 hour.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/NumericIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TempTokenRequest"
+      responses:
+        "200":
+          description: Confirmation code resent.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessageResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /projects:
+    get:
+      operationId: listProjects
+      tags: [Projects]
+      summary: List projects where the authenticated user is a member
+      description: Returns a bare JSON array of enriched project objects.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Array of projects.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ProjectSummaryObject"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: createProject
+      tags: [Projects]
+      summary: Create a new project board
+      description: 'Authenticated user becomes project `owner`. Rate limit: 100 requests / 15 min.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateProjectRequest"
+      responses:
+        "201":
+          description: Project created.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /projects/{slug}:
+    get:
+      operationId: getProjectBySlug
+      tags: [Projects]
+      summary: Get project details by slug
+      description: Requires active membership (`owner`, `admin`, `member`, or `viewer`). Historical slugs return HTTP `301` redirect to the current slug.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ProjectSlugParam"
+      responses:
+        "200":
+          description: Project details with columns, labels, categories, members, and metadata.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectSummaryObject"
+        "301":
+          description: Redirects historical slug to `/projects/{current_slug}`.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    put:
+      operationId: updateProject
+      tags: [Projects]
+      summary: Update project settings, columns, labels, categories, and members
+      description: 'Requires project role `owner` or `admin`. Rate limit: 100 requests / 15 min.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/ProjectSlugParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateProjectRequest"
+      responses:
+        "200":
+          description: Project updated.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: deleteProject
+      tags: [Projects]
+      summary: Delete a project board
+      description: Requires project role `owner`.
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/ProjectSlugParam"
+      responses:
+        "200":
+          description: Project deleted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessageResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /projects/{id}/export:
+    get:
+      operationId: exportProjectData
+      tags: [Projects]
+      summary: Export project data (GDPR / portability)
+      description: Requires project membership (`owner` or `admin` for full export).
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/NumericIdParam"
+      responses:
+        "200":
+          description: JSON export of project data.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /projects/change-role/{slug}:
+    post:
+      operationId: changeProjectMemberRole
+      tags: [Projects]
+      summary: Change a project member's role
+      description: 'Requires project role `owner` or `admin`. Rate limit: 100 requests / 15 min.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/ProjectSlugParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [memberId, role]
+              properties:
+                memberId:
+                  type: integer
+                  minimum: 1
+                role:
+                  type: string
+                  enum: [owner, admin, member, viewer]
+      responses:
+        "200":
+          description: Member role updated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessageResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /projects/delete-member/{id}:
+    delete:
+      operationId: removeProjectMember
+      tags: [Projects]
+      summary: Remove a member from a project
+      description: 'Requires `owner` or `admin` role. Note: returns HTTP `201`. Rate limit: 100 requests / 15 min.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/NumericIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [memberId]
+              properties:
+                memberId:
+                  type: integer
+                  minimum: 1
+      responses:
+        "201":
+          description: 'Member removed (note: returns HTTP `201`).'
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessageResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /projects/{id}/columns/reorder:
+    patch:
+      operationId: reorderProjectColumns
+      tags: [Projects]
+      summary: Reorder columns in a project
+      description: 'Requires `owner` or `admin` role. Rate limit: 30 requests / 15 min.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/NumericIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [columnIds]
+              properties:
+                columnIds:
+                  type: array
+                  minItems: 1
+                  uniqueItems: true
+                  items:
+                    type: integer
+                    minimum: 1
+      responses:
+        "200":
+          description: Columns reordered.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessageResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /projects/transfer-ownership/{slug}/initiate:
+    post:
+      operationId: initiateOwnershipTransfer
+      tags: [Projects]
+      summary: Initiate two-step project ownership transfer
+      description: 'Requires current project `owner`. Rate limit: 5 requests / 1 hour.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/ProjectSlugParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [memberId]
+              properties:
+                memberId:
+                  type: integer
+                  minimum: 1
+                password:
+                  $ref: "#/components/schemas/PasswordString"
+      responses:
+        "200":
+          description: Transfer verification challenge created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginChallengeResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /projects/transfer-ownership/{slug}/confirm:
+    post:
+      operationId: confirmOwnershipTransfer
+      tags: [Projects]
+      summary: Confirm project ownership transfer
+      description: 'Rate limit: 5 requests / 1 hour.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/ProjectSlugParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tempToken, code]
+              properties:
+                tempToken:
+                  type: string
+                  minLength: 1
+                code:
+                  type: string
+                  minLength: 1
+                  maxLength: 20
+      responses:
+        "200":
+          description: Ownership transferred.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessageResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /projects/transfer-ownership/{slug}/resend-code:
+    post:
+      operationId: resendOwnershipTransferCode
+      tags: [Projects]
+      summary: Resend ownership transfer confirmation code
+      description: 'Rate limit: 5 requests / 1 hour.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/ProjectSlugParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TempTokenRequest"
+      responses:
+        "200":
+          description: Code resent.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessageResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /projects/{id}/ai/summary:
+    post:
+      operationId: generateProjectSummary
+      tags: [AI Assistant]
+      summary: Generate AI summary for a project board (BYOK Gemini)
+      description: 'Requires caller-supplied `x-gemini-api-key`. Sets `Cache-Control: no-store` and returns HTTP `201`. Rate limit: 5 requests / 1 min.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+          geminiApiKey: []
+      parameters:
+        - $ref: "#/components/parameters/NumericIdParam"
+      responses:
+        "201":
+          description: Project summary generated.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    const: success
+                  message:
+                    type: string
+                  data:
+                    type: object
+                    properties:
+                      stats:
+                        type: object
+                        additionalProperties: true
+                      analysis:
+                        type: object
+                        required: [summary, health, highlights, risks, recommendations]
+                        properties:
+                          summary:
+                            type: string
+                            maxLength: 1600
+                          health:
+                            type: string
+                            enum: [on_track, at_risk, needs_attention]
+                          highlights:
+                            type: array
+                            maxItems: 5
+                            items:
+                              type: string
+                          risks:
+                            type: array
+                            maxItems: 5
+                            items:
+                              type: object
+                              properties:
+                                title:
+                                  type: string
+                                description:
+                                  type: string
+                                severity:
+                                  type: string
+                                  enum: [low, medium, high]
+                          recommendations:
+                            type: array
+                            minItems: 2
+                            maxItems: 5
+                            items:
+                              type: object
+                              properties:
+                                title:
+                                  type: string
+                                description:
+                                  type: string
+                      generatedAt:
+                        type: string
+                        format: date-time
+                      referenceDate:
+                        type: string
+                      upcomingThrough:
+                        type: string
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "502":
+          description: Upstream AI failure or invalid AI output.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "504":
+          description: Upstream AI timeout.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /tasks:
+    get:
+      operationId: listTasks
+      tags: [Tasks]
+      summary: List tasks accessible to the user
+      description: Returns a bare JSON array of enriched task objects. Supports optional `columnId` and `projectId` filters.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: columnId
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: "^\\d+$"
+        - name: projectId
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: "^\\d+$"
+      responses:
+        "200":
+          description: Array of tasks.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/TaskSummaryObject"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: createTask
+      tags: [Tasks]
+      summary: Create a new task
+      description: 'Requires project membership (`owner`, `admin`, or `member`). Rate limit: 100 requests / 15 min.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTaskRequest"
+      responses:
+        "201":
+          description: Task created.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /tasks/filter-options:
+    get:
+      operationId: getTaskFilterOptions
+      tags: [Tasks]
+      summary: Get available filter options (labels, categories, projects)
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Available filter options.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  labels:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+                  categories:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+                  projects:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: integer
+                        name:
+                          type: string
+                        color:
+                          type: string
+                        slug:
+                          type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /tasks/{id}:
+    get:
+      operationId: getTaskById
+      tags: [Tasks]
+      summary: Get full task details by ID
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/NumericIdParam"
+      responses:
+        "200":
+          description: Detailed task object.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskSummaryObject"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    put:
+      operationId: updateTask
+      tags: [Tasks]
+      summary: Update an existing task
+      description: 'Requires non-viewer role with task access. Rate limit: 100 requests / 15 min.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/NumericIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateTaskRequest"
+      responses:
+        "200":
+          description: Task updated.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: deleteTask
+      tags: [Tasks]
+      summary: Delete a task
+      description: 'Requires `owner`/`admin` or assigned non-viewer member. Rate limit: 100 requests / 15 min.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/NumericIdParam"
+      responses:
+        "200":
+          description: Task deleted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessageResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /tasks/{id}/move:
+    patch:
+      operationId: moveTask
+      tags: [Tasks]
+      summary: Move a task across columns or reorder within a column
+      description: 'Uses fractional indexing (`position > 1e-9`). Rate limit: 100 requests / 15 min.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/NumericIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MoveTaskRequest"
+      responses:
+        "200":
+          description: Task moved.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /tasks/{id}/comments:
+    post:
+      operationId: createTaskComment
+      tags: [Tasks]
+      summary: Add a comment to a task
+      description: 'Rate limit: 100 requests / 15 min.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/NumericIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CommentBodyRequest"
+      responses:
+        "200":
+          description: Comment created.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    const: success
+                  message:
+                    type: string
+                  data:
+                    type: object
+                    properties:
+                      id:
+                        type: integer
+                      body:
+                        type: string
+                      created_at:
+                        type: string
+                        format: date-time
+                      updated_at:
+                        type: string
+                        format: date-time
+                      member:
+                        type: object
+                        properties:
+                          id:
+                            type: integer
+                          name:
+                            type: string
+                          surname:
+                            type: string
+                          avatar_url:
+                            type: ["string", "null"]
+                          color:
+                            type: ["string", "null"]
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /tasks/{id}/comments/{commentId}:
+    patch:
+      operationId: updateTaskComment
+      tags: [Tasks]
+      summary: Update a task comment
+      description: 'Author (or authorized project role). Rate limit: 100 requests / 15 min.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/NumericIdParam"
+        - $ref: "#/components/parameters/CommentIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CommentBodyRequest"
+      responses:
+        "200":
+          description: Comment updated.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: deleteTaskComment
+      tags: [Tasks]
+      summary: Delete a task comment
+      description: 'Rate limit: 100 requests / 15 min.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/NumericIdParam"
+        - $ref: "#/components/parameters/CommentIdParam"
+      responses:
+        "200":
+          description: Comment deleted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessageResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /tasks/{id}/ai/subtasks:
+    post:
+      operationId: generateTaskSubtasks
+      tags: [AI Assistant]
+      summary: Suggest 3–7 subtasks using Gemini (BYOK)
+      description: 'Requires caller-supplied `x-gemini-api-key`. Rate limit: 5 requests / 15 min.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+          geminiApiKey: []
+      parameters:
+        - $ref: "#/components/parameters/NumericIdParam"
+      responses:
+        "200":
+          description: Suggested subtask titles generated.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    const: success
+                  message:
+                    type: string
+                  subtasks:
+                    type: array
+                    minItems: 3
+                    maxItems: 7
+                    items:
+                      type: object
+                      properties:
+                        title:
+                          type: string
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "502":
+          description: Upstream AI failure.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "504":
+          description: Upstream AI timeout.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /tasks/{id}/subtasks:
+    post:
+      operationId: addTaskSubtasks
+      tags: [Tasks]
+      summary: Bulk-add 1–7 subtasks to a task
+      description: 'Returns HTTP `201`. Rate limit: 5 requests / 15 min.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/NumericIdParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddSubtasksRequest"
+      responses:
+        "201":
+          description: Subtasks added.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /uploads:
+    get:
+      operationId: listTaskAttachments
+      tags: [Uploads]
+      summary: List attachments for a task
+      description: 'Implementation note: this GET endpoint currently reads `{ "taskId": "<numeric-string>" }` from `req.body` (validated via `getAttachmentsSchema`). Returns a bare JSON array with HMAC-signed file URLs.'
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Array of attachment metadata objects.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/AttachmentObject"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: uploadSingleAttachment
+      tags: [Uploads]
+      summary: Upload a single task attachment
+      description: 'Multipart upload (`file` field + `taskId` string). Max 5 MB; filename max 50 chars; allowed types verified via magic bytes (`file-type`): JPEG, PNG, WebP, GIF, AVIF, PDF, MP4, WebM, MPEG, DOCX, XLSX, PPTX. Rate limit: 5 requests / 15 min.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, taskId]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                taskId:
+                  type: string
+                  pattern: "^\\d+$"
+      responses:
+        "200":
+          description: Attachment uploaded.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  message:
+                    type: string
+                  data:
+                    type: object
+                    properties:
+                      id:
+                        type: integer
+                      filename:
+                        type: string
+                      url:
+                        type: string
+                      size:
+                        type: integer
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "415":
+          description: File content magic bytes do not match declared MIME type.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /uploads/avatar:
+    post:
+      operationId: uploadUserAvatar
+      tags: [Uploads]
+      summary: Upload or replace the authenticated user's avatar
+      description: 'Multipart upload (`file` field). Max 5 MB, filename max 50 chars, magic-byte validated. Replaces and removes previous avatars. Rate limit: 5 requests / 15 min.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        "200":
+          description: Avatar uploaded.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "415":
+          description: Unsupported or spoofed file type.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: deleteUserAvatar
+      tags: [Uploads]
+      summary: Remove the authenticated user's avatar
+      description: 'Rate limit: 5 requests / 15 min.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      responses:
+        "200":
+          description: Avatar removed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessageResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /uploads/multiple:
+    post:
+      operationId: uploadMultipleAttachments
+      tags: [Uploads]
+      summary: Upload up to 5 task attachments in one request
+      description: 'Multipart upload (`files` array, max 5 files, 5 MB each, filename max 50 chars) + `taskId` string. Rate limit: 5 requests / 15 min.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [files, taskId]
+              properties:
+                files:
+                  type: array
+                  maxItems: 5
+                  items:
+                    type: string
+                    format: binary
+                taskId:
+                  type: string
+                  pattern: "^\\d+$"
+      responses:
+        "200":
+          description: Attachments uploaded.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "415":
+          description: One or more files failed magic-byte validation.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /uploads/{id}:
+    delete:
+      operationId: deleteTaskAttachment
+      tags: [Uploads]
+      summary: Delete a task attachment
+      description: 'Requires `owner` or `admin` role and task membership. Rate limit: 5 requests / 15 min.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/NumericIdParam"
+      responses:
+        "200":
+          description: Attachment deleted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessageResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /invites/generate/{id}:
+    post:
+      operationId: generateProjectInvite
+      tags: [Invitations]
+      summary: Generate a 7-day project invitation link
+      description: 'Requires project role `owner` or `admin`. Returns HTTP `201`. Rate limit: 10 requests / 1 hour.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/NumericIdParam"
+      responses:
+        "201":
+          description: Invite link created.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    const: success
+                  message:
+                    type: string
+                  data:
+                    type: object
+                    properties:
+                      inviteUrl:
+                        type: string
+                        format: uri
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /invites/accept:
+    post:
+      operationId: acceptProjectInvite
+      tags: [Invitations]
+      summary: Accept a project invitation token
+      description: 'Enforces matching email blind index when the invite was sent to a specific email address. Rate limit: 10 requests / 1 hour.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token:
+                  type: string
+                  pattern: "^[a-f0-9]{64}$"
+      responses:
+        "200":
+          description: Joined project.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  message:
+                    type: string
+                  data:
+                    type: object
+                    properties:
+                      projectId:
+                        type: integer
+        "400":
+          description: Invite already used or expired.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: CSRF invalid or invitation sent to a different email.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Already a member of the project.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /invites/member:
+    post:
+      operationId: sendMemberInvites
+      tags: [Invitations]
+      summary: Send email invitations to join a project
+      description: 'Invites 1–20 email addresses (`owner` or `admin` role required; daily quota enforced via `MAX_INVITES_PER_DAY`). Rate limit: 10 requests / 1 hour.'
+      security:
+        - bearerAuth: []
+          csrfCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [projectId, members]
+              properties:
+                projectId:
+                  type: integer
+                  minimum: 1
+                members:
+                  type: array
+                  minItems: 1
+                  maxItems: 20
+                  items:
+                    $ref: "#/components/schemas/EmailString"
+      responses:
+        "200":
+          description: Invitations sent.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessageResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /files/{filename}:
+    get:
+      operationId: downloadSignedFile
+      tags: [Files]
+      summary: Download an uploaded file using an HMAC-signed expiring URL
+      description: 'Validates `exp` (Unix timestamp) and `sig` (64-char hex HMAC). Invalid or expired signatures return HTTP `404` (`nosniff`, `Cache-Control: private, max-age=3600`, sandboxed CSP).'
+      parameters:
+        - name: filename
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+        - name: exp
+          in: query
+          required: true
+          description: Expiration Unix timestamp in seconds.
+          schema:
+            type: string
+            pattern: "^\\d+$"
+        - name: sig
+          in: query
+          required: true
+          description: 64-character lowercase hex HMAC signature.
+          schema:
+            type: string
+            pattern: "^[a-f0-9]{64}$"
+      responses:
+        "200":
+          description: File content (inline for images/PDF/video; attachment for Office docs).
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "404":
+          $ref: "#/components/responses/NotFound"

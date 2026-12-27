@@ -9,6 +9,7 @@ import cookieParser from "cookie-parser";
 import { xss } from "express-xss-sanitizer";
 import hostValidation from "host-validation";
 import path from "path";
+import { pathToFileURL } from "node:url";
 import { mkdirSync } from "node:fs";
 import { issueCsrfCookie } from "./middlewares/csrf.middleware.js";
 import projectsRoutes from "./routes/projects.route.js";
@@ -24,12 +25,15 @@ import { logger, requestRoute, httpLoggingOptions } from "./utils/logger.js";
 import { securityAudit } from "./middlewares/securityAudit.middleware.js";
 import { userOrIpKey } from "./utils/rateLimitKeys.js";
 import { legalVersions } from "./utils/legal.js";
+import { validateEmailEncryptionConfig } from "./config/emailEncryption.js";
 import { startRetentionCleanup } from "./jobs/retentionCleanup.js";
 import { verifyFileRequest } from "./utils/files.js";
+import { registerSwaggerDocs } from "./docs/swagger.js";
 
 dotenv.config({ quiet: true });
 
 legalVersions();
+validateEmailEncryptionConfig();
 mkdirSync(path.join(process.cwd(), "uploads"), { recursive: true });
 
 const app = express();
@@ -200,14 +204,25 @@ app.use(
     }),
 );
 
+registerSwaggerDocs(app);
+
 app.use((req: Request, res: Response) => {
     res.status(404).json({ status: "error", message: "Not found" });
 });
 
 app.use(errorMiddleware);
 
-app.listen(port, () => {
-    logger.info({ event: "app.started", port }, "Server listening");
+export { app };
 
-    startRetentionCleanup();
-});
+const isDirectEntry =
+    process.env.VITEST !== "true" &&
+    process.argv[1] !== undefined &&
+    import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+
+if (isDirectEntry) {
+    app.listen(port, () => {
+        logger.info({ event: "app.started", port }, "Server listening");
+
+        startRetentionCleanup();
+    });
+}
