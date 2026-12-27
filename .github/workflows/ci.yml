@@ -216,8 +216,8 @@ jobs:
             MFA_ENCRYPTION_KEY EMAIL_ENCRYPTION_KEYS EMAIL_ENCRYPTION_ACTIVE_KEY_VERSION \
             EMAIL_BLIND_INDEX_KEY GOOGLE_CLIENT_SECRET EMAIL_PASSWORD
 
-          sed -e '/CREATE DATABASE IF NOT EXISTS `kanbanchik_board`/,/;/d' \
-            -e 's/USE `kanbanchik_board`;//' \
+          sed -e '/CREATE DATABASE IF NOT EXISTS \x60kanbanchik_board\x60/,/;/d' \
+            -e 's/USE \x60kanbanchik_board\x60;//' \
             backend/database/database.sql | MYSQL_PWD="$DB_PASSWORD" mysql -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" "$DB_NAME"
 
           cleanup() {
