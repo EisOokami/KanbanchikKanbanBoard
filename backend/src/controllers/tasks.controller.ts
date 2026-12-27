@@ -1110,10 +1110,10 @@ export const updateTask = async (req: IGetUserRequest, res: Response) => {
         }
 
         const [tasks] = await pool.execute<
-            (Pick<Task, "id"> & Pick<Column, "project_id"> & RowDataPacket)[]
+            (Pick<Task, "id" | "column_id"> & Pick<Column, "project_id"> & RowDataPacket)[]
         >(
             `
-                SELECT t.id, c.project_id
+                SELECT t.id, t.column_id, c.project_id
                 FROM tasks t
                 JOIN columns c ON t.column_id = c.id
                 JOIN projects p ON c.project_id = p.id
@@ -1129,7 +1129,9 @@ export const updateTask = async (req: IGetUserRequest, res: Response) => {
             [id, userId, userId, userId],
         );
 
-        if (!tasks.length) {
+        const currentTask = tasks[0];
+
+        if (!currentTask) {
             req.log.warn(
                 {
                     audit: true,
@@ -1168,6 +1170,46 @@ export const updateTask = async (req: IGetUserRequest, res: Response) => {
         }
 
         if (validatedData.columnId) {
+            const [targetColumns] = await pool.execute<
+                (Pick<Column, "id" | "wip_limit" | "project_id"> & {
+                    task_count: number;
+                } & RowDataPacket)[]
+            >(
+                `
+                    SELECT c.id, c.wip_limit, c.project_id, COUNT(t.id) AS task_count
+                    FROM columns c
+                    LEFT JOIN tasks t ON t.column_id = c.id
+                    WHERE c.id = ?
+                        AND c.project_id = ?
+                    GROUP BY c.id, c.wip_limit, c.project_id
+                `,
+                [validatedData.columnId, currentTask.project_id],
+            );
+
+            const targetColumn = targetColumns[0];
+
+            if (!targetColumn) {
+                res.status(404).json({
+                    status: "error",
+                    message: "Column not found or access denied",
+                });
+
+                return;
+            }
+
+            if (
+                currentTask.column_id !== validatedData.columnId &&
+                targetColumn.wip_limit !== null &&
+                targetColumn.task_count >= targetColumn.wip_limit
+            ) {
+                res.status(409).json({
+                    status: "error",
+                    message: "The column has reached its WIP limit.",
+                });
+
+                return;
+            }
+
             updateFields.push("column_id = ?");
             updateValues.push(validatedData.columnId);
         }
@@ -1716,7 +1758,22 @@ export const moveTask = async (req: IGetUserRequest, res: Response) => {
             return;
         }
 
+        const [existingTasks] = await pool.execute<
+            (Pick<Task, "column_id"> & RowDataPacket)[]
+        >(
+            `
+                SELECT column_id
+                FROM tasks
+                WHERE id = ?
+            `,
+            [taskId],
+        );
+
+        const isSameColumn =
+            existingTasks[0]?.column_id === validatedData.columnId;
+
         if (
+            !isSameColumn &&
             column.wip_limit !== null &&
             column.task_count >= column.wip_limit
         ) {
@@ -1910,7 +1967,7 @@ export const createTaskComment = async (
                     ) OR p.owner_id = ? OR t.creator_id = ?
                 )
             `,
-            [id, userId, userId],
+            [id, userId, userId, userId],
         );
 
         if (!tasks.length) {
@@ -2373,7 +2430,7 @@ export const deleteTaskComment = async (
             `
                 SELECT 
                     t.id, 
-                    c.project_id
+                    c.project_id,
                     (
                         p.owner_id = ? OR EXISTS (
                             SELECT 1
@@ -2395,7 +2452,7 @@ export const deleteTaskComment = async (
                     ) OR p.owner_id = ? OR t.creator_id = ?
                 )
             `,
-            [userId, userId, id, userId, userId],
+            [userId, userId, id, userId, userId, userId],
         );
 
         if (!tasks.length) {
@@ -2463,7 +2520,7 @@ export const deleteTaskComment = async (
             return;
         }
 
-        if (existingComment.user_id !== userId || task.can_moderate) {
+        if (existingComment.user_id !== userId && !task.can_moderate) {
             req.log.warn(
                 {
                     audit: true,
@@ -2813,7 +2870,7 @@ export async function addTaskSubtasks(req: IGetUserRequest, res: Response) {
         try {
             await connection.beginTransaction();
 
-            const [tasks] = await pool.execute<
+            const [tasks] = await connection.execute<
                 (Pick<Task, "id" | "title" | "description"> & RowDataPacket)[]
             >(
                 `
